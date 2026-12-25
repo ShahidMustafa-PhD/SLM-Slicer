@@ -1,6 +1,8 @@
 ﻿cmake_minimum_required(VERSION 3.28)
 project(MarcSLM VERSION 1.0 LANGUAGES CXX)
 
+include(CTest)
+
 # C++17 Standard
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -8,7 +10,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Set build type to Release by default
 if(NOT CMAKE_BUILD_TYPE)
-  set(CMAKE_BUILD_TYPE Debug)
+  set(CMAKE_BUILD_TYPE Release)
 endif()
 message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 
@@ -34,19 +36,43 @@ set(Qt6_DIR "C:/Qt/6.9.3/msvc2022_64/lib/cmake/Qt6")
 # Find Qt6
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Svg Xml SvgWidgets Concurrent)
 
-set(VTK_DIR "C:/vtk_install2/lib/cmake/vtk-9.5")
+if(NOT VTK_DIR OR NOT EXISTS "${VTK_DIR}")
+  set(VTK_DIR "C:/src/vtk-build/lib/cmake/vtk-9.5" CACHE PATH "Path to static VTK CMake config directory" FORCE)
+endif()
 
-# Find VTK with vcpkg
+# Find Static VTK (all modules directly included by MarcSLM / MarcInfrastructure
+# plus required object-factory implementation modules for static linking)
 find_package(VTK REQUIRED COMPONENTS
   CommonCore
-  IOGeometry
+  CommonDataModel
+  CommonTransforms
+  FiltersCore
+  FiltersGeneral
   FiltersSources
+  IOGeometry
   RenderingCore
   RenderingOpenGL2
-  InteractionStyle
-  GUISupportQt
+  RenderingFreeType
+  RenderingUI
   RenderingAnnotation
+  InteractionStyle
+  InteractionWidgets
+  GUISupportQt
 )
+
+# Enforce static VTK linking so zero vtk*.dll files are required at runtime
+foreach(_vtk_target IN LISTS VTK_LIBRARIES)
+  if(TARGET ${_vtk_target})
+    get_target_property(_vtk_target_type ${_vtk_target} TYPE)
+    if(_vtk_target_type STREQUAL "SHARED_LIBRARY")
+      message(FATAL_ERROR
+        "VTK target '${_vtk_target}' is a SHARED_LIBRARY (${VTK_DIR}). "
+        "MarcSLM requires a STATIC VTK build (BUILD_SHARED_LIBS=OFF) so no vtk*.dll dependencies exist at runtime."
+      )
+    endif()
+  endif()
+endforeach()
+message(STATUS "Verified static VTK linkage (${VTK_DIR}): 0 vtk*.dll runtime dependencies")
 
 # ========================================
 # NEW ARCHITECTURE: Clean Layered Design
@@ -73,9 +99,7 @@ set(SRC_FILES
     ${LIBDIRQT}/LayerViewer.cpp
     ${LIBDIRQT}/SvgLoaderWorker.cpp
     ${LIBDIRQT}/ConfigDialog.cpp
-    ${LIBDIRQT}/StlViewer.cpp
     ${LIBDIRQT}/StlLoader.cpp
-    ${LIBDIRQT}/CustomInteractorStyle.cpp
     ${LIBDIRQT}/OrientationOptimizer.cpp
     ${LIBDIRQT}/OrientationOptimizerInterface.cpp
 )
@@ -85,10 +109,8 @@ set(HDR_FILES
     ${LIBDIRQT}/LayerViewer.h
     ${LIBDIRQT}/SvgLoaderWorker.h
     ${LIBDIRQT}/ConfigDialog.h
-    ${LIBDIRQT}/StlViewer.h
     ${LIBDIRQT}/StlLoader.h
     ${LIBDIRQT}/MarcAPIinterface.h
-    ${LIBDIRQT}/CustomInteractorStyle.h
     ${LIBDIRQT}/OrientationOptimizer.h
     ${LIBDIRQT}/OrientationOptimizerInterface.h
     ${LIBDIRQT}/slmcommons.h
@@ -111,6 +133,16 @@ add_executable(MarcSLM
     ${MY_RESOURCES}
 )
 
+if(BUILD_TESTING)
+  add_executable(TransformMathTests tests/TransformMathTests.cpp)
+  target_link_libraries(TransformMathTests PRIVATE MarcCore)
+  set_target_properties(TransformMathTests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests"
+    WIN32_EXECUTABLE FALSE
+  )
+  add_test(NAME TransformMathParity COMMAND TransformMathTests)
+endif()
+
 set(MAIN_APP_TARGET MarcSLM)  # Must be set AFTER add_executable
 
 set_target_properties(MarcSLM PROPERTIES WIN32_EXECUTABLE TRUE)
@@ -129,16 +161,17 @@ target_link_libraries(MarcSLM PRIVATE
     Qt6::Concurrent
     Qt6::SvgWidgets
 
-    VTK::CommonCore
-    VTK::IOGeometry
-    VTK::FiltersSources
-    VTK::RenderingCore
-    VTK::RenderingOpenGL2
-    VTK::InteractionStyle
-    VTK::GUISupportQt
-    VTK::RenderingAnnotation
+    ${VTK_LIBRARIES}
 
     ${CMAKE_CURRENT_SOURCE_DIR}/libmarcapi.dll.a
+)
+
+# Required for static VTK builds: registers OpenGL2, FreeType, UI, and
+# InteractionStyle object-factory overrides so vtkRenderer::New(),
+# vtkPolyDataMapper::New(), vtkTextActor::New(), etc. work without DLLs.
+vtk_module_autoinit(
+    TARGETS MarcSLM
+    MODULES ${VTK_LIBRARIES}
 )
 
 # =========================
@@ -172,18 +205,50 @@ endif()
 if(NOT Qt6Core_LOCATION)
     get_target_property(Qt6Core_LOCATION Qt6::Core IMPORTED_LOCATION)
 endif()
-get_filename_component(Qt6_BIN_DIR "${Qt6Core_LOCATION}" DIRECTORY)
-get_filename_component(Qt6_ROOT "${Qt6_BIN_DIR}" DIRECTORY)
+
+if(Qt6Core_LOCATION)
+    get_filename_component(Qt6_BIN_DIR "${Qt6Core_LOCATION}" DIRECTORY)
+    get_filename_component(Qt6_ROOT "${Qt6_BIN_DIR}" DIRECTORY)
+else()
+    # Fallback: Derive from Qt6_DIR
+    # Qt6_DIR is usually .../lib/cmake/Qt6
+    get_filename_component(Qt6_ROOT "${Qt6_DIR}/../../.." ABSOLUTE)
+endif()
+
 message(STATUS "Qt6 root directory: ${Qt6_ROOT}")
 
 # Ensure vcpkg / CMake know which windeployqt to use
 set(WINDEPLOYQT_EXECUTABLE "${Qt6_ROOT}/bin/windeployqt.exe" CACHE FILEPATH "Path to windeployqt.exe")
 
-# Post-build: Deploy Qt dependencies using windeployqt (development only)
+# ========================================
+# MARC API & MINGW UCRT64 RUNTIME DISCOVERY
+# ========================================
+# libmarcapi.dll is built with MSYS2 MinGW-w64 UCRT64 and requires its matching
+# libstdc++-6.dll, libgcc_s_seh-1.dll, and libwinpthread-1.dll alongside MarcSLM.exe.
+set(MARCAPI_DLL "${CMAKE_CURRENT_SOURCE_DIR}/libmarcapi.dll")
+set(MARCAPI_IMPORT_LIB "${CMAKE_CURRENT_SOURCE_DIR}/libmarcapi.dll.a")
+
+set(MINGW_RUNTIME_DIR "C:/msys64/ucrt64/bin" CACHE PATH "Directory containing MinGW UCRT64 runtime DLLs required by libmarcapi.dll")
+set(MINGW_RUNTIME_DLLS "")
+foreach(_mingw_dll IN ITEMS libstdc++-6.dll libgcc_s_seh-1.dll libwinpthread-1.dll)
+    if(EXISTS "${MINGW_RUNTIME_DIR}/${_mingw_dll}")
+        list(APPEND MINGW_RUNTIME_DLLS "${MINGW_RUNTIME_DIR}/${_mingw_dll}")
+    else()
+        find_file(_found_${_mingw_dll} NAMES "${_mingw_dll}" PATHS ENV PATH NO_DEFAULT_PATH)
+        if(_found_${_mingw_dll})
+            list(APPEND MINGW_RUNTIME_DLLS "${_found_${_mingw_dll}}")
+        else()
+            message(WARNING "Required MinGW runtime DLL for libmarcapi.dll not found: ${_mingw_dll}")
+        endif()
+    endif()
+endforeach()
+message(STATUS "MinGW runtime DLLs for libmarcapi.dll: ${MINGW_RUNTIME_DLLS}")
+
+# Post-build: Deploy Qt dependencies, libmarcapi.dll, and matching MinGW runtime DLLs
 if(WIN32)
     add_custom_command(TARGET ${MAIN_APP_TARGET} POST_BUILD
         COMMAND "${Qt6_ROOT}/bin/windeployqt.exe"
-            --dir "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/$<CONFIG>"
+            --dir "$<TARGET_FILE_DIR:${MAIN_APP_TARGET}>"
             --no-translations
             --no-system-d3d-compiler
             --no-opengl-sw
@@ -191,14 +256,24 @@ if(WIN32)
             "$<TARGET_FILE:${MAIN_APP_TARGET}>"
         COMMENT "Running windeployqt for development build ($<CONFIG>)"
     )
-    
-    # Copy the MARC API DLL to the output directory (development only)
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/MarcAPI.dll")
+
+    if(EXISTS "${MARCAPI_DLL}")
         add_custom_command(TARGET ${MAIN_APP_TARGET} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different 
-                "${CMAKE_CURRENT_SOURCE_DIR}/MarcAPI.dll" 
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${MARCAPI_DLL}"
                 "$<TARGET_FILE_DIR:${MAIN_APP_TARGET}>"
-            COMMENT "Copying MarcAPI.dll for development build"
+            COMMENT "Copying libmarcapi.dll to $<TARGET_FILE_DIR:${MAIN_APP_TARGET}>"
+        )
+    else()
+        message(WARNING "libmarcapi.dll not found at: ${MARCAPI_DLL}")
+    endif()
+
+    if(MINGW_RUNTIME_DLLS)
+        add_custom_command(TARGET ${MAIN_APP_TARGET} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                ${MINGW_RUNTIME_DLLS}
+                "$<TARGET_FILE_DIR:${MAIN_APP_TARGET}>"
+            COMMENT "Copying matching MinGW UCRT64 runtime DLLs for libmarcapi.dll"
         )
     endif()
 endif()
@@ -206,148 +281,105 @@ endif()
 # ============================================================================
 # PROFESSIONAL INSTALLATION CONFIGURATION
 # ============================================================================
-# This section implements a clean install tree with:
-#   - Executable in install root (install/MarcSLM.exe)
-#   - All DLLs in bin/ (install/bin/*.dll)
-#   - Qt plugins in plugins/ (install/plugins/*)
+# Clean, self-contained Windows install tree:
+#   - Executable + all load-time DLLs + Qt plugins together in bin/
+#     (so Windows PE loader resolves all implicit imports immediately)
+#   - Convenience MarcSLM.bat launcher & README.txt in install root
 #   - Data files in data/ and shaders/
 #
 # Usage:
-#   cmake --build build --config Release
-#   cmake --install build --config Release
+#   cmake --build build-msvc-release --config Release
+#   cmake --install build-msvc-release --config Release
 # ============================================================================
 
-# Include the installer module that provides the helper functions
+# Include the installer helper module
 add_subdirectory(installer)
 
 message(STATUS "========================================")
 message(STATUS "Installation Configuration")
 message(STATUS "========================================")
 message(STATUS "Install prefix: ${CMAKE_INSTALL_PREFIX}")
-message(STATUS "Target executable: ${MAIN_APP_TARGET}.exe")
+message(STATUS "Target executable: bin/${MAIN_APP_TARGET}.exe")
 message(STATUS "========================================")
 
 # ---------------------------------------------------------------------------
-# 1. Install the main executable to the ROOT of the install directory
+# 1. Install the main executable to bin/ alongside its load-time DLLs
 # ---------------------------------------------------------------------------
-
 install(TARGETS ${MAIN_APP_TARGET}
-  RUNTIME DESTINATION .
-  COMPONENT Application
+    RUNTIME DESTINATION bin
+    COMPONENT Application
 )
 
-message(STATUS "Executable will be installed to: ${CMAKE_INSTALL_PREFIX}/")
-
 # ---------------------------------------------------------------------------
-# 2. Install the MARC API DLL to bin/ (project-specific dependency)
+# 2. Install libmarcapi.dll and its matching MinGW UCRT64 runtime DLLs to bin/
 # ---------------------------------------------------------------------------
-
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/MarcAPI.dll")
-  install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/MarcAPI.dll"
-    DESTINATION bin
-    COMPONENT Runtime
-  )
-  message(STATUS "MarcAPI.dll will be installed to: bin/")
+if(EXISTS "${MARCAPI_DLL}")
+    install(FILES "${MARCAPI_DLL}"
+        DESTINATION bin
+        COMPONENT Runtime
+    )
+    message(STATUS "libmarcapi.dll will be installed to: bin/")
 else()
-  message(WARNING "MarcAPI.dll not found at: ${CMAKE_CURRENT_SOURCE_DIR}/MarcAPI.dll")
+    message(WARNING "libmarcapi.dll not found at: ${MARCAPI_DLL}")
+endif()
+
+if(MINGW_RUNTIME_DLLS)
+    install(FILES ${MINGW_RUNTIME_DLLS}
+        DESTINATION bin
+        COMPONENT Runtime
+    )
 endif()
 
 # ---------------------------------------------------------------------------
-# 3. Install all runtime dependencies (Qt, VTK, MSVC runtime, etc.) to bin/
+# 3. Deploy exact Qt6 DLLs, Qt plugins, and any shared target DLLs to bin/
 # ---------------------------------------------------------------------------
-
 install_runtime_dependencies(
-  TARGET ${MAIN_APP_TARGET}
-  DESTINATION bin
-  QT_ROOT "${Qt6_ROOT}"
-  VTK_DIR "${VTK_DIR}"
+    TARGET ${MAIN_APP_TARGET}
+    DESTINATION bin
+    QT_ROOT "${Qt6_ROOT}"
 )
 
-message(STATUS "Runtime dependencies will be collected and installed to: bin/")
-
 # ---------------------------------------------------------------------------
-# 4. Install Qt plugins required for the application
+# 4. Install additional data files (if they exist)
 # ---------------------------------------------------------------------------
-
-install_qt_plugins(
-  DESTINATION plugins
-  PLUGINS platforms imageformats styles iconengines
-  QT_ROOT "${Qt6_ROOT}"
-)
-
-message(STATUS "Qt plugins will be installed to: plugins/")
-
-# ---------------------------------------------------------------------------
-# 5. Install additional data files (if they exist)
-# ---------------------------------------------------------------------------
-
-# Install shaders directory
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
-  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
-    DESTINATION .
-    COMPONENT Data
-    FILES_MATCHING 
-      PATTERN "*.vert" 
-      PATTERN "*.frag" 
-      PATTERN "*.glsl"
-      PATTERN "*.hlsl"
-  )
-  message(STATUS "Shaders will be installed to: shaders/")
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+        DESTINATION .
+        COMPONENT Data
+        FILES_MATCHING
+            PATTERN "*.vert"
+            PATTERN "*.frag"
+            PATTERN "*.glsl"
+            PATTERN "*.hlsl"
+    )
 endif()
 
-# Install data directory
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data")
-  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/data"
-    DESTINATION .
-    COMPONENT Data
-  )
-  message(STATUS "Data files will be installed to: data/")
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/data"
+        DESTINATION .
+        COMPONENT Data
+    )
 endif()
 
 # ---------------------------------------------------------------------------
-# 6. Create a launcher batch file for easy execution
+# 5. Create a launcher batch file in install root for easy execution
 # ---------------------------------------------------------------------------
-
 set(LAUNCHER_SCRIPT_CONTENT "@echo off
 REM ============================================================================
 REM MarcSLM Launcher Script
 REM ============================================================================
-REM This script sets up the environment and launches the MarcSLM application.
-REM It ensures that all required DLLs are found without modifying system PATH.
-REM ============================================================================
-
 setlocal
 
-REM Get the directory where this script is located
 set \"APP_DIR=%~dp0\"
+set \"BIN_DIR=%APP_DIR%bin\"
+set \"PATH=%BIN_DIR%;%PATH%\"
 
-REM Add the bin directory to PATH for this session only
-set \"PATH=%APP_DIR%bin;%PATH%\"
-
-REM Display launch information
-echo ============================================================================
-echo MarcSLM - Professional 3D Model Slicer
-echo ============================================================================
-echo Application directory: %APP_DIR%
-echo DLL search path: %APP_DIR%bin
-echo.
-echo Starting application...
-echo ============================================================================
-echo.
-
-REM Launch the application with all arguments passed to this script
-\"%APP_DIR%${MAIN_APP_TARGET}.exe\" %*
-
-REM Capture the exit code
+\"%BIN_DIR%\\${MAIN_APP_TARGET}.exe\" %*
 set EXIT_CODE=%ERRORLEVEL%
 
-REM If the application crashed or returned an error, pause to show the message
 if %EXIT_CODE% NEQ 0 (
   echo.
-  echo ============================================================================
   echo Application exited with error code: %EXIT_CODE%
-  echo ============================================================================
-  echo.
   pause
 )
 
@@ -358,113 +390,65 @@ exit /b %EXIT_CODE%
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/MarcSLM.bat" "${LAUNCHER_SCRIPT_CONTENT}")
 
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/MarcSLM.bat"
-  DESTINATION .
-  COMPONENT Application
+    DESTINATION .
+    COMPONENT Application
 )
 
-message(STATUS "Launcher script will be installed to: MarcSLM.bat")
-
 # ---------------------------------------------------------------------------
-# 7. Create a README for the installation
+# 6. Create a README for the installation
 # ---------------------------------------------------------------------------
-
 set(README_CONTENT "# MarcSLM Installation
 
 ## Directory Structure
 
 install/
-├── MarcSLM.exe          ← Main application executable
-├── MarcSLM.bat          ← Launcher script (recommended)
-├── qt.conf             ← Qt configuration
-├── README.txt          ← This file
-├── bin/                ← All runtime DLLs
-│   ├── Qt6Core.dll
-│   ├── Qt6Widgets.dll
-│   ├── Qt6Gui.dll
-│   ├── vtkCommonCore-9.5.dll
-│   ├── MarcAPI.dll
-│   └── ... (other DLLs)
-├── plugins/            ← Qt plugins
-│   ├── platforms/
+├── MarcSLM.bat          <- Launcher script
+├── README.txt           <- This file
+├── bin/                 <- Main executable, DLLs, and Qt plugins
+│   ├── MarcSLM.exe
+│   ├── libmarcapi.dll
+│   ├── libstdc++-6.dll
+│   ├── libgcc_s_seh-1.dll
+│   ├── libwinpthread-1.dll
+│   ├── Qt6Core.dll, Qt6Gui.dll, Qt6Widgets.dll, ...
+│   ├── platforms/qwindows.dll
 │   ├── imageformats/
 │   ├── styles/
 │   └── iconengines/
-├── data/               ← Application data
-└── shaders/            ← Shader files
+├── data/                <- Application data (if present)
+└── shaders/             <- Shader files (if present)
 
 ## Running the Application
 
-### Option 1: Using the Launcher (Recommended)
-Double-click MarcSLM.bat or run from command line:
-  MarcSLM.bat
-
-### Option 2: Direct Execution
-Double-click MarcSLM.exe or run from command line:
-  MarcSLM.exe
-
-The application will automatically find DLLs in the bin/ subdirectory.
-
-## Troubleshooting
-
-### DLL Not Found Errors
-
-If you encounter \"DLL not found\" errors:
-
-1. Verify that the bin/ directory contains all required DLLs
-2. Check that qt.conf points to the correct plugins directory
-3. Try running via MarcSLM.bat instead of directly
-
-### Manual Dependency Check
-
-To verify all dependencies are resolved:
-  dumpbin /dependents MarcSLM.exe
-  dumpbin /dependents bin\\Qt6Core.dll
-
-### Missing Qt Plugins
-
-If Qt plugins are not loading:
-1. Verify plugins/ directory exists and contains subdirectories
-2. Check that qt.conf exists in the same directory as MarcSLM.exe
-3. Set the environment variable: set QT_DEBUG_PLUGINS=1
-
-## Support
-
-For issues or questions, please contact the MarcSLM development team.
+1. Double-click `MarcSLM.bat` in the install root, OR
+2. Run `bin\\MarcSLM.exe` directly.
 ")
 
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/README.txt" "${README_CONTENT}")
 
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/README.txt"
-  DESTINATION .
-  COMPONENT Documentation
+    DESTINATION .
+    COMPONENT Documentation
 )
 
-message(STATUS "README.txt will be installed to: ./")
-
 # ---------------------------------------------------------------------------
-# 8. Installation summary (runs at install time)
+# 7. Installation summary & verification (runs at install time)
 # ---------------------------------------------------------------------------
-
 install(CODE "
-  message(STATUS \"\")
-  message(STATUS \"============================================================================\")
-  message(STATUS \"MarcSLM Installation Complete\")
-  message(STATUS \"============================================================================\")
-  message(STATUS \"Install location: \${CMAKE_INSTALL_PREFIX}\")
-  message(STATUS \"\")
-  message(STATUS \"Installation Layout:\")
-  message(STATUS \"  Executable:     \${CMAKE_INSTALL_PREFIX}/${MAIN_APP_TARGET}.exe\")
-  message(STATUS \"  Runtime DLLs:   \${CMAKE_INSTALL_PREFIX}/bin/\")
-  message(STATUS \"  Qt Plugins:     \${CMAKE_INSTALL_PREFIX}/plugins/\")
-  message(STATUS \"  Launcher:       \${CMAKE_INSTALL_PREFIX}/MarcSLM.bat\")
-  message(STATUS \"\")
-  message(STATUS \"To run the application:\")
-  message(STATUS \"  1. Double-click: MarcSLM.bat (recommended)\")
-  message(STATUS \"  2. Or directly:  MarcSLM.exe\")
-  message(STATUS \"\")
-  message(STATUS \"Note: All DLLs are in bin/ - no PATH modification needed\")
-  message(STATUS \"============================================================================\")
-  message(STATUS \"\")
+    message(STATUS \"\")
+    message(STATUS \"============================================================================\")
+    message(STATUS \"MarcSLM Installation Complete\")
+    message(STATUS \"  Install location: \${CMAKE_INSTALL_PREFIX}\")
+    message(STATUS \"  Executable:       \${CMAKE_INSTALL_PREFIX}/bin/${MAIN_APP_TARGET}.exe\")
+    message(STATUS \"  Launcher:         \${CMAKE_INSTALL_PREFIX}/MarcSLM.bat\")
+    message(STATUS \"============================================================================\")
+    foreach(_req IN ITEMS \"bin/${MAIN_APP_TARGET}.exe\" \"bin/libmarcapi.dll\" \"bin/libstdc++-6.dll\" \"bin/platforms/qwindows.dll\")
+        if(EXISTS \"\${CMAKE_INSTALL_PREFIX}/\${_req}\")
+            message(STATUS \"  [OK] \${_req}\")
+        else()
+            message(WARNING \"  [MISSING] \${_req}\")
+        endif()
+    endforeach()
 " COMPONENT Application)
 
 # ---------------------------------------------------------------------------

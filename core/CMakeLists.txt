@@ -4,6 +4,7 @@ add_library(MarcCore STATIC
     # Domain layer
     domain/Model.cpp
     domain/BuildPlate.cpp
+    scene/TransformMath.cpp
     
     # Application layer
     application/usecases/AddModelUseCase.cpp
@@ -14,6 +15,11 @@ target_include_directories(MarcCore PUBLIC
 )
 
 target_compile_features(MarcCore PUBLIC cxx_std_17)
+
+# Keep the new transform-math implementation warning-clean under MSVC.
+if(MSVC)
+    set_source_files_properties(scene/TransformMath.cpp PROPERTIES COMPILE_OPTIONS "/W4")
+endif()
 
 # No external dependencies for core library
 # This ensures domain logic remains framework-agnostic

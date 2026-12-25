@@ -53,16 +53,16 @@ void PropertiesPanel::setupUI() {
     m_rotPitchSpin = createRotationSpinBox();
     m_rotYawSpin = createRotationSpinBox();
     
-    transformLayout->addRow("Roll (°):", m_rotRollSpin);
-    transformLayout->addRow("Pitch (°):", m_rotPitchSpin);
-    transformLayout->addRow("Yaw (°):", m_rotYawSpin);
+    transformLayout->addRow("Roll (deg):", m_rotRollSpin);
+    transformLayout->addRow("Pitch (deg):", m_rotPitchSpin);
+    transformLayout->addRow("Yaw (deg):", m_rotYawSpin);
     
     mainLayout->addWidget(transformGroup);
     
     // Transform action buttons
     auto* transformButtonLayout = new QHBoxLayout();
     
-    m_autoOrientButton = new QPushButton("?? Auto-Orient", this);
+    m_autoOrientButton = new QPushButton("Auto-Orient", this);
     m_resetButton = new QPushButton("Reset", this);
     
     transformButtonLayout->addWidget(m_autoOrientButton);
@@ -282,8 +282,8 @@ void PropertiesPanel::updateModelInfo() {
     // For now, show placeholder
     m_fileNameLabel->setText("model.stl");
     m_trianglesLabel->setText("--");
-    m_volumeLabel->setText("-- mm³");
-    m_boundsLabel->setText("-- × -- × -- mm");
+    m_volumeLabel->setText("-- mm^3");
+    m_boundsLabel->setText("-- x -- x -- mm");
 }
 
 } // namespace Presentation

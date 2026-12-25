@@ -1,54 +1,153 @@
-# Build folders
-build/
-build-*/
-out/
-output/
-doc/
-install-vs2022/
-bin/
-lib/
-install/
-build-debug.bat
-build-debug.ps1
-Models/
-build-msvc-debug/
-build-msvc-release/
-install-msvc-debug/
-install-msvc-release/
+﻿# =============================================================================
+# MarcSLM - .gitignore
+# Policy: track only source code and build configuration that is part of the
+# active CMake build graph. Everything generated, local, or inactive is ignored.
+# =============================================================================
 
-# CMake
+# ----------------------------------------------------------------------------
+# Build / install / runtime output
+# ----------------------------------------------------------------------------
+/build/
+/build-*/
+/out/
+/output/
+/install/
+/install-*/
+/bin/
+/lib/
+/MarcSLM/
+/_deps/
+cmake-build-*/
+
+# ----------------------------------------------------------------------------
+# CMake generated files
+# ----------------------------------------------------------------------------
 CMakeCache.txt
 CMakeFiles/
+CMakeScripts/
+CTestTestfile.cmake
+Testing/
 cmake_install.cmake
+install_manifest.txt
+compile_commands.json
 Makefile
+CMakeUserPresets.json
+*_autogen/
+.cmake/
 
-# Qt
-*.pro.user
+# ----------------------------------------------------------------------------
+# Qt generated / user files
+# ----------------------------------------------------------------------------
+*.pro.user*
 *.qmlc
+*.jsc
 moc_*
 ui_*
 qrc_*
+*_plugin_import.cpp
+*.qm
 
-# Visual Studio
+# ----------------------------------------------------------------------------
+# Compiler / linker artifacts
+# ----------------------------------------------------------------------------
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.exp
+*.pdb
+*.ilk
+*.idb
+*.pch
+*.gch
+*.d
+
+# Required prebuilt MarcAPI dependency (referenced by CMakeLists.txt)
+!/libmarcapi.dll.a
+
+# ----------------------------------------------------------------------------
+# IDEs / editors
+# ----------------------------------------------------------------------------
 .vs/
+.vscode/
+.idea/
+.fleet/
 *.sln
 *.vcxproj*
 *.VC.db
 *.VC.opendb
 *.user
 *.suo
-*.md
-# Compiler output
-*.o
-*.obj
-*.exe
-*.dll
-*.pdb
-*.ilk
+*.sdf
+*.opensdf
+*.swp
+*.swo
+*~
+.clangd/
+.cache/
 
-# Logs
+# ----------------------------------------------------------------------------
+# Logs, temp, coverage, profiling
+# ----------------------------------------------------------------------------
 *.log
+*.tmp
+*.temp
+*.bak
+*.orig
+*.rej
+*.gcda
+*.gcno
+*.profraw
 
-# OS
-Thumbs.db
+# ----------------------------------------------------------------------------
+# Local data (models, slices, job output) - not source code
+# ----------------------------------------------------------------------------
+/Models/
+/images/
+*.stl
+*.3mf
+*.svg
+
+# Application icons / assets used by resources.qrc must stay tracked
+!/marc_qtsrc/icons/*.png
+
+# ----------------------------------------------------------------------------
+# Inactive / legacy sources (not part of the active CMake build)
+# ----------------------------------------------------------------------------
+/qtsrc/
+/resources.qrc
+/docs/IntegrationExample.cpp
+/infrastructure/CollisionVisualizer.cpp
+/infrastructure/CollisionVisualizer.h
+/marc_qtsrc/CustomInteractorStyle.cpp
+/marc_qtsrc/CustomInteractorStyle1.cpp
+/marc_qtsrc/StlViewer.cpp
+/marc_qtsrc/ReadSvg.cpp
+/marc_qtsrc/ReadSvg.h
+/marc_qtsrc/mainwindow2.cpp
+/marc_qtsrc/mainwindow_refactored.cpp
+/marc_qtsrc/mainwindow_refactored_temp.cpp
+/marc_qtsrc/msvc_mingw_compat.h
+/marc_qtsrc/xxxmainwindow.ui
+
+# Internal status / debugging reports (keep only curated docs)
+/docs/*CRASH*.md
+/docs/*FIX*.md
+/docs/*COMPLETE*.md
+/docs/*COMPLETION*.md
+/docs/*VALIDATION*.md
+/docs/*STATUS*.md
+/docs/PHASE*.md
+
+# ----------------------------------------------------------------------------
+# OS metadata
+# ----------------------------------------------------------------------------
 .DS_Store
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/

@@ -4,6 +4,11 @@ add_library(MarcPresentation STATIC
     MainWindowViewModel.cpp
     ModelListWidget.cpp
     PropertiesPanel.cpp
+    commands/SceneCommands.cpp
+    widgets/SceneObjectListWidget.cpp
+    widgets/TransformInspectorWidget.cpp
+    widgets/SceneObjectListWidget.hpp
+    widgets/TransformInspectorWidget.hpp
 )
 
 target_link_libraries(MarcPresentation PUBLIC
@@ -29,5 +34,11 @@ if(MSVC)
     target_compile_options(MarcPresentation PRIVATE 
         /wd4251  # Disable DLL interface warnings
         /wd4275  # Disable non-DLL interface base class warnings
+    )
+    set_source_files_properties(
+        commands/SceneCommands.cpp
+        widgets/SceneObjectListWidget.cpp
+        widgets/TransformInspectorWidget.cpp
+        PROPERTIES COMPILE_OPTIONS "/W4"
     )
 endif()

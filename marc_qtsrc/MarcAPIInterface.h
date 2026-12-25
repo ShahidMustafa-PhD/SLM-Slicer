@@ -27,7 +27,7 @@ typedef int MarcErrorCode;
 #define MARC_E_INVALID   0x80070057
 #define MARC_E_NOTIMPL   0x80004001
 
-const char* get_last_error_message();
+MARC_API const char* get_last_error_message();
 
 // Callback function signature
 typedef void (*MarcProgressCallback)(const char* message, int percent);
@@ -60,44 +60,49 @@ typedef struct {
 typedef void* MarcHandle;
 
 // Factory functions
-MarcHandle create_marc_api(float bed_width, float bed_depth, float spacing);
-void destroy_marc_api(MarcHandle handle);
+MARC_API MarcHandle create_marc_api(float bed_width, float bed_depth, float spacing);
+MARC_API void destroy_marc_api(MarcHandle handle);
 
 // Set input data
-MarcErrorCode set_models(MarcHandle handle, GuiDataArray models);
+MARC_API MarcErrorCode set_models(MarcHandle handle, GuiDataArray models);
 
-MarcErrorCode set_configs(MarcHandle handle, struct MarcPathArray configs);
-MarcErrorCode set_actions(MarcHandle handle, const char** actions, size_t count);
-MarcErrorCode set_transforms(MarcHandle handle, const char** transforms, size_t count);
+MARC_API MarcErrorCode set_configs(MarcHandle handle, struct MarcPathArray configs);
+MARC_API MarcErrorCode set_actions(MarcHandle handle, const char** actions, size_t count);
+MARC_API MarcErrorCode set_transforms(MarcHandle handle, const char** transforms, size_t count);
 
 // Operations
-MarcErrorCode update_model(MarcHandle handle);
-MarcErrorCode duplicate(MarcHandle handle);
-MarcErrorCode duplicate_grid(MarcHandle handle);
-MarcErrorCode around_center(MarcHandle handle);
-MarcErrorCode align_xy(MarcHandle handle, float px, float py);
-MarcErrorCode rotate_x(MarcHandle handle, float angle);
-MarcErrorCode rotate_y(MarcHandle handle, float angle);
-MarcErrorCode rotate_z(MarcHandle handle, float angle);
-MarcErrorCode scale(MarcHandle handle, float s);
-MarcErrorCode scale_to_fit(MarcHandle handle);
-MarcErrorCode split(MarcHandle handle);
-MarcErrorCode repair(MarcHandle handle);
-MarcErrorCode info(MarcHandle handle);
-MarcErrorCode print(MarcHandle handle);
-MarcErrorCode set_config_json(MarcHandle handle, const char* filePath);
+MARC_API MarcErrorCode update_model(MarcHandle handle);
+MARC_API MarcErrorCode duplicate(MarcHandle handle);
+MARC_API MarcErrorCode duplicate_grid(MarcHandle handle);
+MARC_API MarcErrorCode around_center(MarcHandle handle);
+MARC_API MarcErrorCode align_xy(MarcHandle handle, float px, float py);
+MARC_API MarcErrorCode rotate_x(MarcHandle handle, float angle);
+MARC_API MarcErrorCode rotate_y(MarcHandle handle, float angle);
+MARC_API MarcErrorCode rotate_z(MarcHandle handle, float angle);
+MARC_API MarcErrorCode scale(MarcHandle handle, float s);
+MARC_API MarcErrorCode scale_to_fit(MarcHandle handle);
+MARC_API MarcErrorCode split(MarcHandle handle);
+MARC_API MarcErrorCode repair(MarcHandle handle);
+MARC_API MarcErrorCode info(MarcHandle handle);
+MARC_API MarcErrorCode print(MarcHandle handle);
+MARC_API MarcErrorCode set_config_json(MarcHandle handle, const char* filePath);
 
 // Export
-MarcErrorCode export_slm_file(MarcHandle handle);
+MARC_API MarcErrorCode export_slm_file(MarcHandle handle);
 
 // Register callback
-void register_progress_callback(MarcHandle handle, MarcProgressCallback callback);
+MARC_API void register_progress_callback(MarcHandle handle, MarcProgressCallback callback);
 
 // The caller must call free_model_array() after use to avoid leaks.
-GuiDataArray get_models(MarcHandle handle);
+MARC_API GuiDataArray get_models(MarcHandle handle);
 
 // Frees memory allocated for a ModelArray returned by get_models()
-MarcErrorCode free_model_array(GuiDataArray array);
+MARC_API MarcErrorCode free_model_array(GuiDataArray array);
+
+// Optional alert controls (additive; existing GUI code does not need to call these)
+typedef void (*MarcAlertCallback)(int severity, const char* title, const char* message);
+MARC_API void set_ui_alerts_enabled(int enabled);
+MARC_API void register_alert_callback(MarcAlertCallback callback);
 
 #ifdef __cplusplus
 } // extern "C"

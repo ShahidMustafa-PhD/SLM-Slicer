@@ -13,6 +13,11 @@
 #include <QFrame>
 #include <QGridLayout>
 #include <QIcon>
+#include <QAction>
+#include <QKeySequence>
+#include <QTemporaryDir>
+#include <QDir>
+#include <QUndoStack>
 
 // ============================================================================
 // Constructor and Destructor
@@ -20,6 +25,8 @@
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
+    , m_scene(new MarcSLM::Scene::BuildPlateScene(100.0, 200.0, this))
+    , m_undoStack(new QUndoStack(this))
     , scene(new QGraphicsScene(this))
     , svgItem(nullptr)
 {
@@ -33,7 +40,12 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    if (m_sliceThread && m_sliceThread->isRunning()) {
+        m_sliceThread->requestInterruption();
+        m_sliceThread->wait();
+    }
     cleanupGuiDataStructures();
+    m_sliceStagingDir.reset();
     if (ui) {
         delete ui;
         ui = nullptr;
@@ -271,18 +283,17 @@ void MainWindow::createLeftSidebar(QWidget *centralWidget, QHBoxLayout *horizont
     modelListLayout->setContentsMargins(8, 8, 8, 8);
     modelListLayout->setSpacing(0);
 
-    QLabel *emptyModelsLabel = new QLabel("No models loaded", modelListContainer);
-    emptyModelsLabel->setStyleSheet(
-        "QLabel {"
-        "  color: #95A5A6;"
-        "  font-size: 12px;"
-        "  padding: 40px 8px;"
-        "  text-align: center;"
-        "}"
-    );
-    emptyModelsLabel->setAlignment(Qt::AlignCenter);
-    modelListLayout->addWidget(emptyModelsLabel);
-    modelListLayout->addStretch();
+    m_objectList = new MarcSLM::Presentation::SceneObjectListWidget(
+        m_scene, m_undoStack, modelListContainer);
+    connect(m_objectList, &MarcSLM::Presentation::SceneObjectListWidget::logMessage,
+            this, &MainWindow::appendLogMessage);
+    connect(m_objectList, &MarcSLM::Presentation::SceneObjectListWidget::importFilesRequested,
+            this, &MainWindow::importModelFiles);
+    connect(m_objectList, &MarcSLM::Presentation::SceneObjectListWidget::focusPartRequested,
+            this, [this](int id) {
+                if (m_viewport) m_viewport->focusPart(id);
+            });
+    modelListLayout->addWidget(m_objectList);
 
     modelListContainer->setLayout(modelListLayout);
     leftSidebarLayout->addWidget(modelListContainer, 1);
@@ -424,47 +435,58 @@ void MainWindow::createContentArea(QWidget *centralWidget, QHBoxLayout *horizont
     headerLayout->addWidget(viewportIcon);
     headerLayout->addWidget(viewportLabel);
     
-    // View mode buttons (placeholder for future expansion)
+    // Viewport tools
     QWidget *viewModeContainer = new QWidget(viewportHeader);
     QHBoxLayout *viewModeLayout = new QHBoxLayout(viewModeContainer);
     viewModeLayout->setContentsMargins(0, 0, 0, 0);
     viewModeLayout->setSpacing(4);
 
-    QPushButton *perspectiveBtn = new QPushButton("P", viewModeContainer);
-    perspectiveBtn->setFixedSize(28, 28);
-    perspectiveBtn->setStyleSheet(
-        "QPushButton {"
-        "  background-color: #3498DB;"
-        "  color: white;"
-        "  border: none;"
-        "  border-radius: 3px;"
-        "  font-weight: 600;"
-        "  font-size: 11px;"
-        "}"
-        "QPushButton:hover {"
-        "  background-color: #2980B9;"
-        "}"
-    );
-    perspectiveBtn->setToolTip("Perspective View");
-    viewModeLayout->addWidget(perspectiveBtn);
+    auto addModeButton = [this, viewModeContainer, viewModeLayout](
+                             const QString& text, const QString& tooltip,
+                             MarcSLM::Infrastructure::GizmoMode mode) {
+        auto* button = new QPushButton(text, viewModeContainer);
+        button->setFixedSize(32, 28);
+        button->setToolTip(tooltip);
+        viewModeLayout->addWidget(button);
+        connect(button, &QPushButton::clicked, this, [this, mode]() {
+            if (m_viewport) m_viewport->setMode(mode);
+        });
+    };
+    addModeButton("Q", tr("Select Mode"), MarcSLM::Infrastructure::GizmoMode::Select);
+    addModeButton("T", tr("Translate Mode"), MarcSLM::Infrastructure::GizmoMode::Translate);
+    addModeButton("R", tr("Rotate Mode"), MarcSLM::Infrastructure::GizmoMode::Rotate);
+    addModeButton("F", tr("Lay Flat Mode"), MarcSLM::Infrastructure::GizmoMode::LayFlat);
 
-    QPushButton *topBtn = new QPushButton("T", viewModeContainer);
-    topBtn->setFixedSize(28, 28);
-    topBtn->setStyleSheet(
-        "QPushButton {"
-        "  background-color: #ECF0F1;"
-        "  color: #2C3E50;"
-        "  border: 1px solid #BDC3C7;"
-        "  border-radius: 3px;"
-        "  font-weight: 600;"
-        "  font-size: 11px;"
-        "}"
-        "QPushButton:hover {"
-        "  background-color: #D5DBDB;"
-        "}"
-    );
-    topBtn->setToolTip("Top View");
-    viewModeLayout->addWidget(topBtn);
+    auto addCameraButton = [this, viewModeContainer, viewModeLayout](
+                               const QString& text, const QString& tooltip,
+                               MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset preset) {
+        auto* button = new QPushButton(text, viewModeContainer);
+        button->setFixedSize(34, 28);
+        button->setToolTip(tooltip);
+        viewModeLayout->addWidget(button);
+        connect(button, &QPushButton::clicked, this, [this, preset]() {
+            if (m_viewport) m_viewport->setCameraPreset(preset);
+        });
+    };
+    addCameraButton("Iso", tr("Isometric View (0)"),
+                    MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset::Isometric);
+    addCameraButton("Top", tr("Top View (1)"),
+                    MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset::Top);
+    addCameraButton("Front", tr("Front View (2)"),
+                    MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset::Front);
+    addCameraButton("Back", tr("Back View (3)"),
+                    MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset::Back);
+    addCameraButton("Left", tr("Left View (4)"),
+                    MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset::Left);
+    addCameraButton("Right", tr("Right View (5)"),
+                    MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset::Right);
+    auto* fitButton = new QPushButton("Fit", viewModeContainer);
+    fitButton->setFixedSize(34, 28);
+    fitButton->setToolTip(tr("Fit All (Space)"));
+    viewModeLayout->addWidget(fitButton);
+    connect(fitButton, &QPushButton::clicked, this, [this]() {
+        if (m_viewport) m_viewport->fitAll();
+    });
 
     viewModeContainer->setLayout(viewModeLayout);
     headerLayout->addWidget(viewModeContainer);
@@ -487,17 +509,32 @@ void MainWindow::createContentArea(QWidget *centralWidget, QHBoxLayout *horizont
     viewerLayout->setContentsMargins(0, 0, 0, 0);
     viewerLayout->setSpacing(0);
 
-    // Create STL viewer with border
-    m_stlViewer = new StlViewer(this);
-    m_stlViewer->setBackgroundColor(0.95, 0.95, 0.95);
-    m_stlViewer->setStyleSheet(
+    m_viewport = new MarcSLM::Infrastructure::BuildPlateViewport(m_scene, m_undoStack, viewportContainer);
+    m_viewport->setStyleSheet(
         "QWidget {"
         "  border: none;"
         "  background-color: #FFFFFF;"
         "}"
     );
-
-    viewerLayout->addWidget(m_stlViewer);
+    m_viewport->setCommitTransformsCallback(
+        [this](const auto& before, const auto& after, const QString& text) {
+            if (m_undoStack) {
+                m_undoStack->push(new MarcSLM::Presentation::TransformPartsCommand(
+                    m_scene, before, after, text, true));
+            }
+        });
+    m_viewport->setLayFlatCallback([this](int id, const MarcSLM::Scene::Vec3& normal) {
+        const auto* part = m_scene ? m_scene->part(id) : nullptr;
+        if (!part || !m_undoStack) return;
+        const auto next = m_scene->computeLayFlatTransform(id, normal);
+        m_undoStack->push(new MarcSLM::Presentation::TransformPartsCommand(
+            m_scene, {{id, part->transform}}, {{id, next}}, tr("Lay Flat")));
+    });
+    connect(m_viewport, &MarcSLM::Infrastructure::BuildPlateViewport::logMessage,
+            this, &MainWindow::appendLogMessage);
+    connect(m_viewport, &MarcSLM::Infrastructure::BuildPlateViewport::filesDropped,
+            this, &MainWindow::importModelFiles);
+    viewerLayout->addWidget(m_viewport);
     viewportContainer->setLayout(viewerLayout);
     contentLayout->addWidget(viewportContainer, 1);
 
@@ -519,13 +556,15 @@ void MainWindow::createContentArea(QWidget *centralWidget, QHBoxLayout *horizont
     statusLayout->setContentsMargins(16, 0, 16, 0);
     statusLayout->setSpacing(12);
 
-    QLabel *viewInfoLabel = new QLabel("Ready | Press SPACE to reset view | Scroll to zoom", statusBar);
+    QLabel *viewInfoLabel = new QLabel("Ready | Q Select  T Move  R Rotate  F Lay Flat  | Space Fit", statusBar);
     viewInfoLabel->setStyleSheet("QLabel { color: #7F8C8D; font-size: 11px; }");
     statusLayout->addWidget(viewInfoLabel);
+    m_sceneStatusLabel = new QLabel(m_scene->validationSummaryText(), statusBar);
+    statusLayout->addWidget(m_sceneStatusLabel);
     statusLayout->addStretch();
 
-    QLabel *coordLabel = new QLabel("X: 0.00 | Y: 0.00 | Z: 0.00", statusBar);
-    coordLabel->setStyleSheet(
+    m_coordLabel = new QLabel("X: 0.00 | Y: 0.00 | Z: 0.00", statusBar);
+    m_coordLabel->setStyleSheet(
         "QLabel {"
         "  color: #2C3E50;"
         "  font-size: 11px;"
@@ -533,7 +572,17 @@ void MainWindow::createContentArea(QWidget *centralWidget, QHBoxLayout *horizont
         "  padding: 0px 8px;"
         "}"
     );
-    statusLayout->addWidget(coordLabel);
+    statusLayout->addWidget(m_coordLabel);
+    connect(m_viewport, &MarcSLM::Infrastructure::BuildPlateViewport::worldCoordinateChanged,
+            this, [this](double x, double y, double z) {
+                if (m_coordLabel) {
+                    m_coordLabel->setText(QString("X: %1 | Y: %2 | Z: %3")
+                        .arg(x, 0, 'f', 2).arg(y, 0, 'f', 2).arg(z, 0, 'f', 2));
+                }
+            });
+    connect(m_scene, &MarcSLM::Scene::BuildPlateScene::validationChanged, this, [this]() {
+        if (m_sceneStatusLabel) m_sceneStatusLabel->setText(m_scene->validationSummaryText());
+    });
 
     statusBar->setLayout(statusLayout);
     contentLayout->addWidget(statusBar);
@@ -563,6 +612,14 @@ void MainWindow::createRightSidebar(QWidget *centralWidget, QHBoxLayout *horizon
     QVBoxLayout *rightSidebarLayout = new QVBoxLayout(rightSidebar);
     rightSidebarLayout->setContentsMargins(12, 12, 12, 12);
     rightSidebarLayout->setSpacing(12);
+
+    QLabel *transformLabel = new QLabel(tr("TRANSFORM"), rightSidebar);
+    transformLabel->setStyleSheet("QLabel { color: #2C3E50; font-size: 11px; font-weight: 700; }");
+    rightSidebarLayout->addWidget(transformLabel);
+    m_transformInspector = new MarcSLM::Presentation::TransformInspectorWidget(
+        m_scene, m_undoStack, rightSidebar);
+    m_transformInspector->setMaximumHeight(420);
+    rightSidebarLayout->addWidget(m_transformInspector);
 
     // Console header with icon
     QHBoxLayout *consoleHeaderLayout = new QHBoxLayout();
@@ -698,7 +755,9 @@ void MainWindow::createRightSidebar(QWidget *centralWidget, QHBoxLayout *horizon
 void MainWindow::connectSignalsAndSlots()
 {
     // Connect ribbon bar buttons
-    connect(btnMenu, &QPushButton::clicked, this, &MainWindow::onToggleSidebarClicked);
+    if (btnMenu) {
+        connect(btnMenu, &QPushButton::clicked, this, &MainWindow::onToggleSidebarClicked);
+    }
     connect(btnSettings, &QPushButton::clicked, this, &MainWindow::onSettingsButtonClicked);
     connect(btnConfigIni, &QPushButton::clicked, this, &MainWindow::onAddConfigsButtonClicked);
     connect(btnShowHatches, &QPushButton::clicked, this, &MainWindow::onShowHatchesButtonClicked);
@@ -708,10 +767,55 @@ void MainWindow::connectSignalsAndSlots()
         connect(btnSlice, &QPushButton::clicked, this, &MainWindow::onSliceButtonClicked);
     }
 
-    // STL viewer signals
-    if (m_stlViewer) {
-        connect(m_stlViewer, &StlViewer::logMessage, this, &MainWindow::appendLogMessage);
+    if (m_undoStack) {
+        QAction* undoAction = m_undoStack->createUndoAction(this, tr("Undo"));
+        undoAction->setShortcut(QKeySequence::Undo);
+        addAction(undoAction);
+        QAction* redoAction = m_undoStack->createRedoAction(this, tr("Redo"));
+        redoAction->setShortcut(QKeySequence::Redo);
+        addAction(redoAction);
     }
+
+    auto addShortcut = [this](const QKeySequence& sequence, const QString& text, const auto& callback) {
+        auto* action = new QAction(text, this);
+        action->setShortcut(sequence);
+        action->setShortcutContext(Qt::WindowShortcut);
+        connect(action, &QAction::triggered, this, callback);
+        addAction(action);
+    };
+    addShortcut(QKeySequence("Q"), tr("Select Mode"), [this]() {
+        if (m_viewport) m_viewport->setMode(MarcSLM::Infrastructure::GizmoMode::Select);
+    });
+    addShortcut(QKeySequence("T"), tr("Translate Mode"), [this]() {
+        if (m_viewport) m_viewport->setMode(MarcSLM::Infrastructure::GizmoMode::Translate);
+    });
+    addShortcut(QKeySequence("R"), tr("Rotate Mode"), [this]() {
+        if (m_viewport) m_viewport->setMode(MarcSLM::Infrastructure::GizmoMode::Rotate);
+    });
+    addShortcut(QKeySequence("F"), tr("Lay Flat Mode"), [this]() {
+        if (m_viewport) m_viewport->setMode(MarcSLM::Infrastructure::GizmoMode::LayFlat);
+    });
+    addShortcut(QKeySequence("Z"), tr("Focus Selected Part"), [this]() {
+        if (m_viewport && m_scene && !m_scene->selectedPartIds().isEmpty()) {
+            m_viewport->focusPart(m_scene->selectedPartIds().back());
+        }
+    });
+    const std::array<std::pair<QString, MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset>, 6> cameras = {{
+        {"0", MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset::Isometric},
+        {"1", MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset::Top},
+        {"2", MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset::Front},
+        {"3", MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset::Back},
+        {"4", MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset::Left},
+        {"5", MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset::Right}
+    }};
+    for (const auto& camera : cameras) {
+        addShortcut(QKeySequence(camera.first), tr("Camera Preset"), [this, preset = camera.second]() {
+            if (m_viewport) m_viewport->setCameraPreset(preset);
+        });
+    }
+    addShortcut(QKeySequence(Qt::Key_Space), tr("Fit All"), [this]() {
+        if (m_viewport) m_viewport->fitAll();
+    });
 }
 
 void MainWindow::applyStylesheets()
@@ -824,23 +928,48 @@ void MainWindow::onSliceButtonClicked()
         return;
     }
 
+    if (m_sliceThread && m_sliceThread->isRunning()) {
+        return;
+    }
+    if (textEdit) {
+        textEdit->clear();
+        textEdit->append("-Preparing models for slicing...");
+    }
+    if (!m_sliceStagingDir) {
+        m_sliceStagingDir = std::make_unique<QTemporaryDir>(
+            QDir::tempPath() + QStringLiteral("/mslm-XXXXXX"));
+    }
+    if (!m_sliceStagingDir->isValid()) {
+        appendLogMessage(tr("Unable to create a temporary directory for slicing."));
+        m_sliceStagingDir.reset();
+        return;
+    }
+    if (!prepareModelsForDLL()) {
+        m_sliceStagingDir.reset();
+        return;
+    }
+
     btnSlice->setEnabled(false);
     if (progressBar) {
         progressBar->setVisible(true);
     }
 
-    // Run slicing in background thread using QThread
     QThread *workerThread = QThread::create([this]() {
         this->performSliceViaDLL();
     });
+    m_sliceThread = workerThread;
 
-    // Connect thread finished signal for cleanup
     connect(workerThread, &QThread::finished, this, [this, workerThread]() {
         if (btnSlice) {
             btnSlice->setEnabled(true);
         }
         if (progressBar) {
             progressBar->setVisible(false);
+        }
+        m_internalGuiDataArray.clear();
+        m_sliceStagingDir.reset();
+        if (m_sliceThread == workerThread) {
+            m_sliceThread = nullptr;
         }
         workerThread->deleteLater();
     });
@@ -879,17 +1008,10 @@ void MainWindow::onLoadSTLModelsRequested()
         QFileInfo fileInfo(fileName);
         appendLogMessage("-Selected STL Model: " + fileInfo.fileName());
 
-        modelFilePaths.emplace_back(fileName.toStdString());
-        modelCount++;
-
-        if (modelCount >= 12) {
-            appendLogMessage("-Maximum of 12 models supported. Ignoring extra files.");
-            break;
-        }
     }
 
-    appendLogMessage("-Number of STL Models: " + QString::number(modelCount));
-    displaySTLModel();
+    appendLogMessage("-Number of STL Models: " + QString::number(fileNames.size()));
+    importModelFiles(fileNames);
 }
 
 void MainWindow::onLoadBuildConfigurationRequested()
@@ -937,43 +1059,6 @@ void MainWindow::onLayerViewerRequested()
     viewer->setAttribute(Qt::WA_DeleteOnClose);
     viewer->setWindowFlag(Qt::Window);
     viewer->show();
-}
-
-// ============================================================================
-// File Path Validation
-// ============================================================================
-
-bool MainWindow::validateFilePaths(const std::vector<std::filesystem::path> &paths)
-{
-    if (paths.empty()) {
-        return false;
-    }
-
-    for (const auto &path : paths) {
-        if (path.empty()) {
-            return false;
-        }
-
-        if (!std::filesystem::exists(path)) {
-            appendLogMessage("-Error: File does not exist: " + QString::fromStdString(path.string()));
-            return false;
-        }
-
-        if (!std::filesystem::is_regular_file(path)) {
-            appendLogMessage("-Error: Path is not a regular file: " + QString::fromStdString(path.string()));
-            return false;
-        }
-    }
-
-    return true;
-}
-
-void MainWindow::printFilePathsToLog(const std::vector<std::filesystem::path> &paths)
-{
-    for (const auto &path : paths) {
-        QString qPath = QString::fromStdString(path.string());
-        appendLogMessage(qPath);
-    }
 }
 
 // ============================================================================
@@ -1037,7 +1122,8 @@ void MainWindow::loadLayerIntoScene(QGraphicsScene *scene, int layerNumber)
 
 void MainWindow::displayLayerViewerWindow()
 {
-    QWidget *layerWindow = new QWidget();
+    QWidget *layerWindow = new QWidget(this);
+    layerWindow->setAttribute(Qt::WA_DeleteOnClose);
     layerWindow->setWindowTitle("SVG Layer Viewer");
     layerWindow->resize(800, 600);
 
@@ -1066,29 +1152,28 @@ void MainWindow::displayLayerViewerWindow()
     layerWindow->show();
 }
 
-// ============================================================================
-// Model Display
-// ============================================================================
-
-void MainWindow::displaySTLModel()
+void MainWindow::importModelFiles(const QStringList& paths)
 {
-    if (modelFilePaths.empty()) {
-        QMessageBox::warning(this, "Error", "No model path specified.");
+    if (!m_scene || !m_undoStack || paths.isEmpty()) {
         return;
     }
 
-    if (m_stlViewer) {
-        QVector<int> deletedModels = m_stlViewer->getdeletedmodels();
-        m_stlViewer->clearBuildPlate();
-    }
-
-    // Arrange models on platter
-    if (m_stlViewer) {
-        m_stlViewer->arrangeModelsOnPlatter();
-        if (viewerLayout) {
-            viewerLayout->addWidget(m_stlViewer);
+    m_undoStack->beginMacro(tr("Import Models"));
+    int imported = 0;
+    for (const QString& path : paths) {
+        MarcSLM::Scene::PartSnapshot snapshot;
+        QString error;
+        if (!m_scene->loadMeshFile(path, snapshot, error)) {
+            appendLogMessage(tr("Import failed: %1").arg(error));
+            continue;
         }
-        m_stlViewer->setBackgroundColor(0.95, 0.95, 0.95);
+        m_undoStack->push(new MarcSLM::Presentation::AddPartsCommand(
+            m_scene, std::vector<MarcSLM::Scene::PartSnapshot>{std::move(snapshot)}));
+        ++imported;
+    }
+    m_undoStack->endMacro();
+    if (imported > 0) {
+        m_viewport->fitAll();
     }
 }
 
@@ -1114,28 +1199,17 @@ void MainWindow::performSliceViaDLL()
     // Log start
     QMetaObject::invokeMethod(this, [this]() {
         if (textEdit) {
-            textEdit->clear();
             textEdit->append("-Starting slicing operation...");
         }
     }, Qt::QueuedConnection);
 
-    // Prepare models
-    if (!prepareModelsForDLL()) {
-        QMetaObject::invokeMethod(this, [this]() {
-            if (textEdit) {
-                textEdit->append("-Preparation failed: invalid models/configs");
-            }
-        }, Qt::QueuedConnection);
-        return;
-    }
-
-    // Validate data
     if (m_guiDataArrayForDll.count == 0 || m_guiDataArrayForDll.models == nullptr) {
         QMetaObject::invokeMethod(this, [this]() {
             if (textEdit) {
                 textEdit->append("-No models to slice");
             }
         }, Qt::QueuedConnection);
+        cleanupGuiDataStructures();
         return;
     }
 
@@ -1149,6 +1223,7 @@ void MainWindow::performSliceViaDLL()
             QMessageBox::critical(this, "API Initialization Failed",
                                   "Failed to initialize the MARC API. Please check your installation.");
         }, Qt::QueuedConnection);
+        cleanupGuiDataStructures();
         return;
     }
 
@@ -1172,6 +1247,7 @@ void MainWindow::performSliceViaDLL()
 
     // Cleanup
     destroy_marc_api(handle);
+    cleanupGuiDataStructures();
 }
 
 void MainWindow::executeSlicingOperation(MarcHandle handle)
@@ -1189,7 +1265,9 @@ void MainWindow::executeSlicingOperation(MarcHandle handle)
     }
 
     // Step 2: Load configuration JSON
-    const std::string stylesPath = buildStylesFilePath.string();
+    const std::string stylesPath = m_internalGuiDataArray.empty()
+                                       ? std::string()
+                                       : m_internalGuiDataArray.front().stylesconfig;
     if (!stylesPath.empty()) {
         err = set_config_json(handle, stylesPath.c_str());
         QMetaObject::invokeMethod(this, [this, err]() {
@@ -1220,115 +1298,15 @@ void MainWindow::executeSlicingOperation(MarcHandle handle)
     err = export_slm_file(handle);
     QMetaObject::invokeMethod(this, [this, err]() {
         if (textEdit) {
-            textEdit->append(err == MARC_S_OK ? "-Model sliced and exported successfully" 
-                                              : "-Model slicing failed");
-            textEdit->append("-Operation completed.");
+            if (err == MARC_S_OK) {
+                textEdit->append("-Model sliced and exported successfully");
+                textEdit->append("-Operation completed.");
+            } else {
+                textEdit->append("-Model slicing failed.");
+            }
         }
     }, Qt::QueuedConnection);
 
-    // Step 5: Cleanup local state
-    cleanupGuiDataStructures();
-    modelFilePaths.clear();
-    configFileCount = 0;
-    modelCount = 0;
-}
-
-void MainWindow::performSliceViaDLLLegacy()
-{
-    // Legacy implementation - kept for backward compatibility
-    if (!validateFilePaths(modelFilePaths)) {
-        QMetaObject::invokeMethod(this, [this]() {
-            QMessageBox::information(this, "Invalid Paths", "Ensure all model/config paths are valid.");
-        }, Qt::QueuedConnection);
-        return;
-    }
-
-    QMetaObject::invokeMethod(this, [this]() {
-        if (textEdit) {
-            textEdit->clear();
-        }
-    }, Qt::QueuedConnection);
-
-    MarcHandle handle = create_marc_api(200.0f, 200.0f, 5.0f);
-    if (!handle) {
-        QMetaObject::invokeMethod(this, [this]() {
-            if (textEdit) {
-                textEdit->append("-Failed to create MARC API handle.");
-            }
-        }, Qt::QueuedConnection);
-        return;
-    }
-
-    try {
-        // Convert data
-        m_guiDataArrayForDll = toDllFromDll::toDll(m_internalGuiDataArray);
-
-        // Execute operation
-        MarcErrorCode err = set_models(handle, m_guiDataArrayForDll);
-        QMetaObject::invokeMethod(this, [this, err]() {
-            if (textEdit) {
-                textEdit->append(err == MARC_S_OK ? "-Models loading succeeded" : "-Models loading failed");
-            }
-        }, Qt::QueuedConnection);
-
-        if (err != MARC_S_OK) {
-            return;
-        }
-
-        // Load configuration
-        err = set_config_json(handle, buildStylesFilePath.string().c_str());
-        QMetaObject::invokeMethod(this, [this, err]() {
-            if (textEdit) {
-                textEdit->append(err == MARC_S_OK ? "-Config JSON loading succeeded" 
-                                                   : "-Config JSON loading failed");
-            }
-        }, Qt::QueuedConnection);
-
-        if (err != MARC_S_OK) {
-            return;
-        }
-
-        // Update and export
-        err = update_model(handle);
-        QMetaObject::invokeMethod(this, [this, err]() {
-            if (textEdit) {
-                textEdit->append(err == MARC_S_OK ? "-Model updating succeeded" : "-Model updating failed");
-            }
-        }, Qt::QueuedConnection);
-
-        if (err != MARC_S_OK) {
-            return;
-        }
-
-        err = export_slm_file(handle);
-        QMetaObject::invokeMethod(this, [this, err]() {
-            if (textEdit) {
-                textEdit->append(err == MARC_S_OK ? "-Model sliced and exported successfully" 
-                                                   : "-Model slicing failed");
-            }
-        }, Qt::QueuedConnection);
-
-        // Cleanup
-        modelFilePaths.clear();
-        configFileCount = 0;
-        modelCount = 0;
-    }
-    catch (const std::exception &e) {
-        QMetaObject::invokeMethod(this, [this, e]() {
-            if (textEdit) {
-                textEdit->append(QString("-Exception occurred: %1").arg(e.what()));
-            }
-        }, Qt::QueuedConnection);
-    }
-    catch (...) {
-        QMetaObject::invokeMethod(this, [this]() {
-            if (textEdit) {
-                textEdit->append("-Unknown error occurred.");
-            }
-        }, Qt::QueuedConnection);
-    }
-
-    destroy_marc_api(handle);
 }
 
 // ============================================================================
@@ -1337,167 +1315,86 @@ void MainWindow::performSliceViaDLLLegacy()
 
 bool MainWindow::prepareModelsForDLL()
 {
-    // Validate build configuration file
     if (buildConfigFilePath.empty() || !std::filesystem::exists(buildConfigFilePath)) {
-        QMetaObject::invokeMethod(this, [this]() {
-            QMessageBox::warning(this, "Invalid Config File",
-                "Please select a valid build configuration JSON file.");
-            }, Qt::QueuedConnection);
+        QMessageBox::warning(this, tr("Invalid Config File"),
+                             tr("Please select a valid build configuration JSON file."));
+        return false;
+    }
+    if (buildStylesFilePath.empty() || !std::filesystem::exists(buildStylesFilePath)) {
+        QMessageBox::warning(this, tr("Invalid Styles File"),
+                             tr("Please select a valid build styles JSON file."));
+        return false;
+    }
+    if (!m_scene || !m_sliceStagingDir || !m_sliceStagingDir->isValid()) {
+        appendLogMessage(tr("Scene or temporary staging directory is unavailable."));
         return false;
     }
 
-    QMetaObject::invokeMethod(this, [this]() {
-        if (textEdit) {
-            textEdit->append("-File Path Validated!");
-        }
-        }, Qt::QueuedConnection);
-
-    // Get models from STL viewer
+    cleanupGuiDataStructures();
     m_internalGuiDataArray.clear();
-   // cleanupGuiDataStructures();
-    m_internalGuiDataArray = m_stlViewer ? m_stlViewer->getModels()
-        : std::vector<InternalGuiModel>{};
-
-    // Assign config paths and initialize model numbers to each model
-    if (!m_internalGuiDataArray.empty()) {
-        for (size_t i = 0; i < m_internalGuiDataArray.size(); ++i) {
-            auto& model = m_internalGuiDataArray[i];
-            model.buildconfig = buildConfigFilePath.string();
-            model.stylesconfig = buildStylesFilePath.string();
-            model.model_number = static_cast<int>(i + 1);  // Initialize model_number starting from 1
-        }
-    }
-
-    // Validate we have models
+    QString snapshotError;
+    m_internalGuiDataArray = m_scene->createDllSnapshot(
+        QString::fromStdWString(buildConfigFilePath.wstring()),
+        QString::fromStdWString(buildStylesFilePath.wstring()),
+        m_sliceStagingDir->path(),
+        snapshotError);
     if (m_internalGuiDataArray.empty()) {
-        QMetaObject::invokeMethod(this, [this]() {
-            QMessageBox::warning(this, "No Valid Models",
-                                 "No valid models available to process.");
-        }, Qt::QueuedConnection);
+        const QString message = snapshotError.isEmpty()
+                                    ? tr("No visible models are available to process.")
+                                    : snapshotError;
+        QMessageBox::warning(this, tr("Model Preparation Failed"), message);
         return false;
     }
 
     printInternalModelArrayDebugInfo();
-
-    // Convert to DLL format
     try {
         m_guiDataArrayForDll = toDllFromDll::toDll(m_internalGuiDataArray);
-
-        // Verify conversion was successful
         if (!m_guiDataArrayForDll.models || m_guiDataArrayForDll.count == 0) {
-            QMetaObject::invokeMethod(this, [this]() {
-                if (textEdit) {
-                    textEdit->append("-Error: Invalid model data structure.");
-                }
-            }, Qt::QueuedConnection);
+            appendLogMessage(tr("Failed to allocate the model data array for the slicing API."));
             return false;
         }
 
-        // Validate each model
         for (size_t i = 0; i < m_guiDataArrayForDll.count; i++) {
             const GuiData &model = m_guiDataArrayForDll.models[i];
-
-            // Check model path
             if (model.path[0] == '\0') {
-                QMetaObject::invokeMethod(this, [this, i]() {
-                    if (textEdit) {
-                        textEdit->append(QString("-Error: Model %1 has empty path.").arg(i));
-                    }
-                }, Qt::QueuedConnection);
+                appendLogMessage(tr("Model %1 has an empty path.").arg(i + 1));
+                cleanupGuiDataStructures();
                 return false;
             }
-
-            std::string modelPath = model.path;
-            if (!std::filesystem::exists(modelPath)) {
-                QMetaObject::invokeMethod(this, [this, modelPath]() {
-                    if (textEdit) {
-                        textEdit->append(QString("-Error: Model file does not exist: %1")
-                            .arg(QString::fromStdString(modelPath)));
-                    }
-                }, Qt::QueuedConnection);
+            if (!std::filesystem::exists(std::filesystem::path(model.path))) {
+                appendLogMessage(tr("Model file does not exist: %1")
+                                     .arg(QString::fromLocal8Bit(model.path)));
+                cleanupGuiDataStructures();
                 return false;
-            }
-
-            // Check build config
-            if (model.buildconfig[0] != '\0') {
-                std::string configPath = model.buildconfig;
-                if (!std::filesystem::exists(configPath)) {
-                    QMetaObject::invokeMethod(this, [this, configPath]() {
-                        if (textEdit) {
-                            textEdit->append(QString("-Error: Build config file does not exist: %1")
-                                .arg(QString::fromStdString(configPath)));
-                        }
-                    }, Qt::QueuedConnection);
-                    return false;
-                }
-            }
-
-            // Check styles config
-            if (model.stylesconfig[0] != '\0') {
-                std::string stylesPath = model.stylesconfig;
-                if (!std::filesystem::exists(stylesPath)) {
-                    QMetaObject::invokeMethod(this, [this, stylesPath]() {
-                        if (textEdit) {
-                            textEdit->append(QString("-Error: Styles config file does not exist: %1")
-                                .arg(QString::fromStdString(stylesPath)));
-                        }
-                    }, Qt::QueuedConnection);
-                    return false;
-                }
             }
         }
 
-        // Log success
-        QMetaObject::invokeMethod(this, [this]() {
-            if (textEdit) {
-                textEdit->append(QString("-Processing %1 models...").arg(m_guiDataArrayForDll.count));
-            }
-        }, Qt::QueuedConnection);
-
+        appendLogMessage(tr("Prepared %1 visible model(s) for slicing.")
+                             .arg(m_guiDataArrayForDll.count));
+        appendLogMessage(tr("XY placement and support Z-lift remain viewport-only until the DLL consumes position fields."));
         printGuiDataArrayDebugInfo();
         return true;
     }
     catch (const std::exception &e) {
-        QMetaObject::invokeMethod(this, [this, e]() {
-            if (textEdit) {
-                textEdit->append(QString("-Exception occurred: %1").arg(e.what()));
-            }
-        }, Qt::QueuedConnection);
+        cleanupGuiDataStructures();
+        appendLogMessage(tr("Exception occurred during model preparation: %1").arg(e.what()));
         return false;
     }
     catch (...) {
-        QMetaObject::invokeMethod(this, [this]() {
-            if (textEdit) {
-                textEdit->append("-Unknown error occurred during model preparation.");
-            }
-        }, Qt::QueuedConnection);
+        cleanupGuiDataStructures();
+        appendLogMessage(tr("Unknown error occurred during model preparation."));
         return false;
     }
-}
-
-void MainWindow::sendDataToDLLFormat()
-{
-    cleanupGuiDataStructures();
-    m_guiDataArrayForDll = toDllFromDll::toDll(m_internalGuiDataArray);
-}
-
-void MainWindow::receiveDataFromDLLFormat()
-{
-    m_internalGuiDataArray = toDllFromDll::fromDll(m_guiDataArrayForDll);
-    toDllFromDll::freeGuiDataArray(m_guiDataArrayForDll);
 }
 
 void MainWindow::cleanupGuiDataStructures()
 {
-    if (m_guiDataArrayForDll.models != nullptr && m_guiDataArrayForDll.count > 0) {
+    if (m_guiDataArrayForDll.models != nullptr) {
         QMetaObject::invokeMethod(this, [this]() {
-            if (textEdit) {
-                textEdit->append("-Freeing model array with " +
-                    QString::number(m_guiDataArrayForDll.count) + " models");
-            }
+            if (textEdit) textEdit->append("-Freed slicing model array.");
         }, Qt::QueuedConnection);
 
-        free( m_guiDataArrayForDll.models);
+        free(m_guiDataArrayForDll.models);
         m_guiDataArrayForDll.models = nullptr;
         m_guiDataArrayForDll.count = 0;
     }
@@ -1531,9 +1428,9 @@ void MainWindow::printGuiDataArrayDebugInfo()
         qDebug().nospace() << "  Position: X=" << qSetRealNumberPrecision(2) << model.xpos
                            << ", Y=" << model.ypos
                            << ", Z=" << model.zpos;
-        qDebug().nospace() << "  Rotation: Roll=" << qSetRealNumberPrecision(2) << model.roll
-                           << "°, Pitch=" << model.pitch
-                           << "°, Yaw=" << model.yaw << "°";
+        qDebug().nospace() << "  Rotation (rad): Roll=" << qSetRealNumberPrecision(4) << model.roll
+                           << ", Pitch=" << model.pitch
+                           << ", Yaw=" << model.yaw;
 
         if (model.buildconfig[0] != '\0') {
             qDebug() << "  Build config:" << model.buildconfig;
@@ -1571,9 +1468,9 @@ void MainWindow::printInternalModelArrayDebugInfo()
         qDebug().nospace() << "  Position: X=" << qSetRealNumberPrecision(2) << model.xpos
                            << ", Y=" << model.ypos
                            << ", Z=" << model.zpos;
-        qDebug().nospace() << "  Rotation: Roll=" << qSetRealNumberPrecision(2) << model.roll
-                           << "°, Pitch=" << model.pitch
-                           << "°, Yaw=" << model.yaw << "°";
+        qDebug().nospace() << "  Rotation (rad): Roll=" << qSetRealNumberPrecision(4) << model.roll
+                           << ", Pitch=" << model.pitch
+                           << ", Yaw=" << model.yaw;
 
         if (!model.buildconfig.empty()) {
             qDebug() << "  Build config:" << QString::fromStdString(model.buildconfig);

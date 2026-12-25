@@ -4,46 +4,67 @@ add_library(MarcInfrastructure STATIC
     VtkStlFileLoader.cpp
     VtkModelRenderer.cpp
     MarcDllAdapter.cpp
-    CollisionVisualizer.cpp
-    # BuildVolumeVisualizer.cpp  # TODO: Implement
+    scene/BuildPlateScene.cpp
+    vtk/TransformGizmoManager.cpp
+    vtk/BuildPlateInteractorStyle.cpp
+    vtk/BuildPlateViewport.cpp
+    scene/BuildPlateScene.hpp
+    vtk/BuildPlateInteractorStyle.hpp
+    vtk/BuildPlateViewport.hpp
 )
 
 target_link_libraries(MarcInfrastructure PUBLIC
     MarcCore
+    Qt6::Core
+    Qt6::Widgets
     VTK::CommonCore
-    VTK::IOGeometry
+    VTK::CommonDataModel
+    VTK::CommonTransforms
+    VTK::FiltersCore
     VTK::FiltersSources
+    VTK::IOGeometry
+    VTK::RenderingAnnotation
     VTK::RenderingCore
+    VTK::RenderingOpenGL2
+    VTK::InteractionStyle
+    VTK::InteractionWidgets
+    VTK::GUISupportQt
+)
+
+# Initialize VTK object factories for static VTK linkage
+vtk_module_autoinit(
+    TARGETS MarcInfrastructure
+    MODULES ${VTK_LIBRARIES}
 )
 
 # Link marcapi if available (MarcDllAdapter needs it)
 # Check multiple possible locations for marcapi library
 set(MARCAPI_FOUND FALSE)
 
-# First check: MarcSLM directory (where runtime files are placed)
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../MarcSLM/libmarcapi.dll.a")
-    target_link_libraries(MarcInfrastructure PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../MarcSLM/libmarcapi.dll.a)
+# First check: project root directory (canonical location of libmarcapi.dll.a)
+if(EXISTS "${CMAKE_SOURCE_DIR}/libmarcapi.dll.a")
+    target_link_libraries(MarcInfrastructure PUBLIC "${CMAKE_SOURCE_DIR}/libmarcapi.dll.a")
+    message(STATUS "MarcInfrastructure: Linked to libmarcapi.dll.a (project root)")
+    set(MARCAPI_FOUND TRUE)
+# Second check: MarcSLM directory (where runtime files are placed)
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../MarcSLM/libmarcapi.dll.a")
+    target_link_libraries(MarcInfrastructure PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../MarcSLM/libmarcapi.dll.a")
     message(STATUS "MarcInfrastructure: Linked to marcapi library (MarcSLM directory)")
     set(MARCAPI_FOUND TRUE)
-elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../MarcSLM/marcapi.dll")
-    target_link_libraries(MarcInfrastructure PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../MarcSLM/marcapi.dll)
-    message(STATUS "MarcInfrastructure: Linked to marcapi.dll (MarcSLM directory)")
-    set(MARCAPI_FOUND TRUE)
-# Second check: build-debug directory (current build dir)
+# Third check: build-debug directory
 elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../build-debug/libmarcapi.dll.a")
-    target_link_libraries(MarcInfrastructure PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../build-debug/libmarcapi.dll.a)
+    target_link_libraries(MarcInfrastructure PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../build-debug/libmarcapi.dll.a")
     message(STATUS "MarcInfrastructure: Linked to marcapi library (build-debug directory)")
     set(MARCAPI_FOUND TRUE)
-# Third check: build directory (fallback)
+# Fourth check: build directory (fallback)
 elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../build/libmarcapi.dll.a")
-    target_link_libraries(MarcInfrastructure PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../build/libmarcapi.dll.a)
+    target_link_libraries(MarcInfrastructure PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../build/libmarcapi.dll.a")
     message(STATUS "MarcInfrastructure: Linked to marcapi library (build directory)")
     set(MARCAPI_FOUND TRUE)
 endif()
 
 if(NOT MARCAPI_FOUND)
-    message(WARNING "MarcInfrastructure: marcapi library not found in any expected location - MarcDllAdapter may not work")
-    message(WARNING "MarcInfrastructure: Searched in: MarcSLM/, build-debug/, build/")
+    message(WARNING "MarcInfrastructure: libmarcapi.dll.a not found in any expected location - MarcDllAdapter will rely on dynamic LoadLibrary")
 endif()
 
 target_include_directories(MarcInfrastructure PUBLIC
@@ -51,11 +72,19 @@ target_include_directories(MarcInfrastructure PUBLIC
 )
 
 target_compile_features(MarcInfrastructure PUBLIC cxx_std_17)
+set_target_properties(MarcInfrastructure PROPERTIES AUTOMOC ON)
 
 # MSVC-specific settings
 if(MSVC)
     target_compile_options(MarcInfrastructure PRIVATE 
         /wd4251  # Disable DLL interface warnings
         /wd4275  # Disable non-DLL interface base class warnings
+    )
+    set_source_files_properties(
+        scene/BuildPlateScene.cpp
+        vtk/TransformGizmoManager.cpp
+        vtk/BuildPlateInteractorStyle.cpp
+        vtk/BuildPlateViewport.cpp
+        PROPERTIES COMPILE_OPTIONS "/W4"
     )
 endif()

@@ -13,20 +13,31 @@
 #include <QProgressBar>
 #include <QToolButton>
 #include <QElapsedTimer>
+#include <QTemporaryDir>
 
 #include <filesystem>
+#include <memory>
 #include <vector>
+#include <utility>
 #include <cstring>
 
 #include "LayerViewer.h"
 #include "MarcAPIInterface.h"
 #include "ConfigDialog.h"
 #include "MarcUtils.hpp"
-#include "StlViewer.h"
 #include "StlLoader.h"
 #include "OrientationOptimizerInterface.h"
 #include "OrientationOptimizer.h"
 #include "toDllFromDll.h"
+#include "../infrastructure/scene/BuildPlateScene.hpp"
+#include "../infrastructure/vtk/BuildPlateViewport.hpp"
+#include "../presentation/widgets/SceneObjectListWidget.hpp"
+#include "../presentation/widgets/TransformInspectorWidget.hpp"
+#include "../presentation/commands/SceneCommands.hpp"
+#include <QUndoStack>
+
+class QLabel;
+class QThread;
 
 QT_BEGIN_NAMESPACE
 namespace Ui { class MainWindow; }
@@ -56,11 +67,7 @@ private slots:
 
     // Slicing operations
     void performSliceViaDLL();
-    void performSliceViaDLLLegacy();
 
-    // Model visualization
-    void displaySTLModel();
-    
     // Logging
     void appendLogMessage(const QString& message);
 
@@ -81,10 +88,17 @@ private:
     QWidget *contentArea = nullptr;
     
     // Main viewer and controls
-    StlViewer *m_stlViewer = nullptr;
+    MarcSLM::Scene::BuildPlateScene *m_scene = nullptr;
+    QUndoStack *m_undoStack = nullptr;
+    MarcSLM::Infrastructure::BuildPlateViewport *m_viewport = nullptr;
+    MarcSLM::Presentation::SceneObjectListWidget *m_objectList = nullptr;
+    MarcSLM::Presentation::TransformInspectorWidget *m_transformInspector = nullptr;
     QVBoxLayout *viewerLayout = nullptr;
     QTextEdit *textEdit = nullptr;
     QProgressBar *progressBar = nullptr;
+    QLabel *m_coordLabel = nullptr;
+    QLabel *m_sceneStatusLabel = nullptr;
+    QThread *m_sliceThread = nullptr;
     
     // Dialogs
     ConfigDialog *configDialog = nullptr;
@@ -99,18 +113,14 @@ private:
     QPushButton *currentActiveButton = nullptr;
     
     // ==================== File Paths ====================
-    std::vector<std::filesystem::path> modelFilePaths;
     std::filesystem::path buildConfigFilePath;
     std::filesystem::path buildStylesFilePath;
+    std::unique_ptr<QTemporaryDir> m_sliceStagingDir;
     
     // ==================== DLL Data Management ====================
-    GuiDataArray m_guiDataArrayForDll;
+    GuiDataArray m_guiDataArrayForDll{nullptr, 0};
     std::vector<InternalGuiModel> m_internalGuiDataArray;
     
-    // Model tracking
-    uint32_t modelCount = 0;
-    uint32_t configFileCount = 0;
-
     // ==================== UI Setup Methods ====================
     void setupUserInterface(QWidget *centralWidget);
     void createRibbonBar(QVBoxLayout *mainLayout, QWidget *centralWidget);
@@ -125,25 +135,19 @@ private:
     void animateSidebarToggle();
 
     // ==================== File Operations ====================
-    bool validateFilePaths(const std::vector<std::filesystem::path>& paths);
-    void printFilePathsToLog(const std::vector<std::filesystem::path>& paths);
-
     // ==================== SVG Layer Viewer ====================
     void loadSvgIntoScene(const QString& filePath);
     void onLayerSliderValueChanged(int layerNumber);
     void loadLayerIntoScene(QGraphicsScene *scene, int layerNumber);
     void displayLayerViewerWindow();
 
-    // ==================== Model Display ====================
-    void loadAndDisplayModels();
+    void importModelFiles(const QStringList& paths);
 
     // ==================== Slicing Operations ====================
     bool prepareModelsForDLL();
     void executeSlicingOperation(MarcHandle handle);
 
     // ==================== DLL Data Conversion ====================
-    void sendDataToDLLFormat();
-    void receiveDataFromDLLFormat();
     void cleanupGuiDataStructures();
     void printGuiDataArrayDebugInfo();
     void printInternalModelArrayDebugInfo();

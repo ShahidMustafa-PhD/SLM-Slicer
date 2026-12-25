@@ -71,7 +71,7 @@ private:
     Transform m_transform;
     BoundingBox m_bounds;       // Local bounds (untransformed)
     int m_triangleCount = 0;
-    double m_volume = 0.0;      // Volume in mm³
+    double m_volume = 0.0;      // Volume in mm^3
 };
 
 } // namespace Domain

@@ -30,7 +30,10 @@ static PFN_EXPORT_SLM_FILE pExportSlmFile = NULL;
 static bool LoadMarcApiDll() {
     if (hMarcApiDll) return true; // Already loaded
     
-    hMarcApiDll = LoadLibraryA("marcapi.dll");
+    hMarcApiDll = LoadLibraryA("libmarcapi.dll");
+    if (!hMarcApiDll) {
+        hMarcApiDll = LoadLibraryA("marcapi.dll");
+    }
     if (!hMarcApiDll) {
         return false;
     }
