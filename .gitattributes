@@ -1,0 +1,11 @@
+﻿* text=auto
+*.cpp text
+*.h text
+*.hpp text
+*.cmake text
+*.md text
+*.ps1 text eol=crlf
+*.png binary
+*.stl binary
+*.dll binary
+*.a binary

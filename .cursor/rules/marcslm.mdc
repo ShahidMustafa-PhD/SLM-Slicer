@@ -1,0 +1,5 @@
+﻿---
+description: MarcSLM project rules
+alwaysApply: true
+---
+Follow the repository rules in AGENTS.md at the repo root (architecture layering, build commands, do-not-commit list).

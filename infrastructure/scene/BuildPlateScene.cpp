@@ -7,6 +7,8 @@
 #include <vtkPoints.h>
 #include <vtkSTLReader.h>
 #include <vtkSTLWriter.h>
+#include <vtkTransform.h>
+#include <vtkTransformPolyDataFilter.h>
 #include <vtkTriangleFilter.h>
 
 #include <algorithm>
@@ -31,6 +33,17 @@ void BuildPlateScene::setBuildVolume(double radiusMm, double heightMm) {
     m_maxBuildHeight = heightMm;
     recomputeValidation();
     emit buildVolumeChanged(m_plateRadius, m_maxBuildHeight);
+}
+
+int BuildPlateScene::visiblePartCount() const noexcept {
+    int count = 0;
+    for (PartId id : m_partOrder) {
+        auto it = m_parts.find(id);
+        if (it != m_parts.end() && it->second && it->second->visible) {
+            ++count;
+        }
+    }
+    return count;
 }
 
 bool BuildPlateScene::loadMeshFile(const QString& filePath, PartSnapshot& outSnapshot, QString& outError) const {
@@ -90,6 +103,7 @@ bool BuildPlateScene::loadMeshFile(const QString& filePath, PartSnapshot& outSna
 
     // Auto-place cleanly on Z = 0 without overlapping existing parts
     outSnapshot.transform = PartTransform{};
+    outSnapshot.transform.zLift = 0.0;
     outSnapshot.transform.translation = computeNonOverlappingSpawnTranslation(outSnapshot.rawBounds, 0.0);
 
     return true;
@@ -141,10 +155,12 @@ PartId BuildPlateScene::insertPartFromSnapshot(const PartSnapshot& snapshot, boo
     partPtr->triangleCount = snapshot.triangleCount;
     partPtr->volumeMm3 = snapshot.volumeMm3;
     partPtr->transform = snapshot.transform;
+    partPtr->transform.rotationQuat = TransformMath::normalizeQuat(partPtr->transform.rotationQuat);
     partPtr->visible = snapshot.visible;
 
     const Mat4 M = TransformMath::toWorldMatrix(partPtr->transform, partPtr->rawBounds.center());
     partPtr->worldBounds = computeExactWorldBounds(partPtr->mesh, partPtr->rawBounds, M);
+    partPtr->transform.zLift = std::max(0.0, partPtr->worldBounds.minZ);
 
     m_parts[id] = std::move(partPtr);
     m_partOrder.push_back(id);
@@ -319,16 +335,35 @@ bool BuildPlateScene::setPartTransform(PartId id, const PartTransform& transform
         return false;
     }
     ScenePart* p = it->second.get();
-    p->transform = transform;
-    p->transform.rotationQuat = TransformMath::normalizeQuat(p->transform.rotationQuat);
+    PartTransform normalized = transform;
+    normalized.rotationQuat = TransformMath::normalizeQuat(normalized.rotationQuat);
 
+    const bool changed = !p->transform.approximatelyEquals(normalized, 1e-6);
+
+    p->transform = normalized;
     const Mat4 M = TransformMath::toWorldMatrix(p->transform, p->rawBounds.center());
     p->worldBounds = computeExactWorldBounds(p->mesh, p->rawBounds, M);
+    p->transform.zLift = std::max(0.0, p->worldBounds.minZ);
+
+    bool supportInvalidated = false;
+    if (changed) {
+        ++p->transformEpoch;
+        if (p->support.mesh != nullptr && p->support.state != PartSupportState::Stale) {
+            p->support.state = PartSupportState::Stale;
+            supportInvalidated = true;
+        } else if (p->support.mesh == nullptr && p->support.state == PartSupportState::Generating) {
+            p->support.state = PartSupportState::None;
+            supportInvalidated = true;
+        }
+    }
 
     if (autoValidate) {
         recomputeValidation();
     }
     emit partTransformChanged(id);
+    if (supportInvalidated) {
+        emit partSupportChanged(id);
+    }
     return true;
 }
 
@@ -353,7 +388,131 @@ bool BuildPlateScene::setPartVisible(PartId id, bool visible) {
     it->second->visible = visible;
     recomputeValidation();
     emit partVisibilityChanged(id, visible);
+    if (it->second->support.mesh != nullptr) {
+        emit partSupportChanged(id);
+    }
     return true;
+}
+
+bool BuildPlateScene::setPartSupportGenerating(PartId id) {
+    auto it = m_parts.find(id);
+    if (it == m_parts.end()) {
+        return false;
+    }
+    ScenePart* p = it->second.get();
+    p->support.state = PartSupportState::Generating;
+    p->support.lastError.clear();
+    emit partSupportChanged(id);
+    return true;
+}
+
+void BuildPlateScene::setAllVisibleSupportsGenerating() {
+    for (PartId id : m_partOrder) {
+        auto it = m_parts.find(id);
+        if (it != m_parts.end() && it->second->visible) {
+            it->second->support.state = PartSupportState::Generating;
+            it->second->support.lastError.clear();
+            emit partSupportChanged(id);
+        }
+    }
+}
+
+bool BuildPlateScene::applyPartSupportOutput(const Infrastructure::MarcSupportMeshOutput& output) {
+    auto it = m_parts.find(output.partId);
+    if (it == m_parts.end()) {
+        return false;
+    }
+    ScenePart* p = it->second.get();
+
+    // Discard stale worker output if the part moved/rotated while the DLL job was running!
+    if (output.transformEpoch != 0 && p->transformEpoch != output.transformEpoch) {
+        return false;
+    }
+
+    if (!output.succeeded || !output.supportMesh) {
+        p->support.state = PartSupportState::Error;
+        p->support.lastError = output.errorMessage;
+        emit partSupportChanged(p->id);
+        return false;
+    }
+
+    p->support.state = PartSupportState::Fresh;
+    p->support.coordinateFrame = output.coordinateFrame;
+    p->support.mesh = output.supportMesh;
+    p->support.bounds = output.supportBounds;
+    p->support.triangleCount = output.triangleCount;
+    p->support.overhangAreaMm2 = output.overhangAreaMm2;
+    p->support.supportVolumeMm3 = output.supportVolumeMm3;
+    p->support.fromV1Fallback = output.fromV1Fallback;
+    p->support.sourceStlPath = output.supportStlPath;
+    p->support.lastError.clear();
+
+    emit partSupportChanged(p->id);
+    return true;
+}
+
+bool BuildPlateScene::setPartSupportError(PartId id, const QString& errorMessage) {
+    auto it = m_parts.find(id);
+    if (it == m_parts.end()) {
+        return false;
+    }
+    ScenePart* p = it->second.get();
+    p->support.state = PartSupportState::Error;
+    p->support.lastError = errorMessage;
+    emit partSupportChanged(id);
+    return true;
+}
+
+bool BuildPlateScene::attachManualSupportMesh(PartId id,
+                                              vtkSmartPointer<vtkPolyData> mesh,
+                                              const Aabb3& bounds,
+                                              const QString& stlPath,
+                                              MarcCoordinateFrame frame) {
+    auto it = m_parts.find(id);
+    if (it == m_parts.end() || !mesh) {
+        return false;
+    }
+    ScenePart* p = it->second.get();
+    p->support.state = PartSupportState::Fresh;
+    p->support.coordinateFrame = frame;
+    p->support.mesh = std::move(mesh);
+    p->support.bounds = bounds;
+    p->support.triangleCount = static_cast<std::uint64_t>(p->support.mesh->GetNumberOfPolys());
+    p->support.sourceStlPath = stlPath;
+    p->support.fromV1Fallback = false;
+    p->support.lastError.clear();
+    emit partSupportChanged(id);
+    return true;
+}
+
+bool BuildPlateScene::setPartSupportsVisible(PartId id, bool visible) {
+    auto it = m_parts.find(id);
+    if (it == m_parts.end() || it->second->support.visible == visible) {
+        return false;
+    }
+    it->second->support.visible = visible;
+    emit partSupportChanged(id);
+    return true;
+}
+
+bool BuildPlateScene::clearPartSupports(PartId id) {
+    auto it = m_parts.find(id);
+    if (it == m_parts.end()) {
+        return false;
+    }
+    ScenePart* p = it->second.get();
+    if (p->support.state == PartSupportState::None && p->support.mesh == nullptr) {
+        return false;
+    }
+    p->support = PartSupportData{};
+    emit partSupportChanged(id);
+    return true;
+}
+
+void BuildPlateScene::clearAllSupports() {
+    for (PartId id : m_partOrder) {
+        clearPartSupports(id);
+    }
 }
 
 PartTransform BuildPlateScene::computeDroppedToPlateTransform(PartId id, const PartTransform& candidate) const {
@@ -362,11 +521,58 @@ PartTransform BuildPlateScene::computeDroppedToPlateTransform(PartId id, const P
         return candidate;
     }
     PartTransform result = candidate;
+    result.zLift = std::max(0.0, result.zLift);
     result.rotationQuat = TransformMath::normalizeQuat(result.rotationQuat);
     const Mat4 M = TransformMath::toWorldMatrix(result, p->rawBounds.center());
     const Aabb3 wb = computeExactWorldBounds(p->mesh, p->rawBounds, M);
     const double deltaZ = result.zLift - wb.minZ;
     result.translation[2] += deltaZ;
+    return result;
+}
+
+PartTransform BuildPlateScene::computeClampedAbovePlateTransform(PartId id,
+                                                                 const PartTransform& candidate,
+                                                                 bool syncZLiftFromMinZ) const {
+    const ScenePart* p = part(id);
+    if (!p) {
+        return candidate;
+    }
+    PartTransform result = candidate;
+    result.rotationQuat = TransformMath::normalizeQuat(result.rotationQuat);
+    const Mat4 M = TransformMath::toWorldMatrix(result, p->rawBounds.center());
+    const Aabb3 wb = computeExactWorldBounds(p->mesh, p->rawBounds, M);
+
+    double finalMinZ = wb.minZ;
+    if (finalMinZ < 0.0) {
+        result.translation[2] += (-finalMinZ);
+        finalMinZ = 0.0;
+    }
+    if (syncZLiftFromMinZ) {
+        result.zLift = std::max(0.0, finalMinZ);
+    }
+    return result;
+}
+
+PartTransform BuildPlateScene::computeWorldPositionTransform(PartId id,
+                                                             const PartTransform& base,
+                                                             double targetWorldCenterX,
+                                                             double targetWorldCenterY,
+                                                             double targetWorldMinZ) const {
+    const ScenePart* p = part(id);
+    if (!p) {
+        return base;
+    }
+    PartTransform result = base;
+    result.rotationQuat = TransformMath::normalizeQuat(result.rotationQuat);
+    const Mat4 M = TransformMath::toWorldMatrix(result, p->rawBounds.center());
+    const Aabb3 wb = computeExactWorldBounds(p->mesh, p->rawBounds, M);
+    const Vec3 wc = wb.center();
+
+    const double clampedZ = std::max(0.0, targetWorldMinZ);
+    result.translation[0] += (targetWorldCenterX - wc[0]);
+    result.translation[1] += (targetWorldCenterY - wc[1]);
+    result.translation[2] += (clampedZ - wb.minZ);
+    result.zLift = clampedZ;
     return result;
 }
 
@@ -376,6 +582,7 @@ PartTransform BuildPlateScene::computeCenteredOnPlateTransform(PartId id, const 
         return candidate;
     }
     PartTransform result = candidate;
+    result.zLift = std::max(0.0, result.zLift);
     result.rotationQuat = TransformMath::normalizeQuat(result.rotationQuat);
     const Mat4 M = TransformMath::toWorldMatrix(result, p->rawBounds.center());
     const Aabb3 wb = computeExactWorldBounds(p->mesh, p->rawBounds, M);
@@ -391,7 +598,6 @@ PartTransform BuildPlateScene::computeLayFlatTransform(PartId id, const Vec3& pi
     if (!p) {
         return {};
     }
-    // Rotate current orientation so pickedWorldNormal aligns with build plate downward normal (0, 0, -1)
     const Quat alignQuat = TransformMath::shortestArcQuat(pickedWorldNormal, {0.0, 0.0, -1.0});
     PartTransform next = p->transform;
     next.rotationQuat = TransformMath::multiplyQuat(alignQuat, p->transform.rotationQuat);
@@ -401,14 +607,12 @@ PartTransform BuildPlateScene::computeLayFlatTransform(PartId id, const Vec3& pi
 Vec3 BuildPlateScene::computeNonOverlappingSpawnTranslation(const Aabb3& rawBounds, double zLift) const {
     const Vec3 c0 = rawBounds.center();
     const Vec3 sz = rawBounds.size();
-    const double baseTz = zLift - rawBounds.minZ;
+    const double baseTz = std::max(0.0, zLift) - rawBounds.minZ;
 
-    // First model lands cleanly centered at (0, 0, zLift)
     if (m_parts.empty()) {
         return {-c0[0], -c0[1], baseTz};
     }
 
-    // Spiral candidate centers outward from origin until no XY overlap (with 5mm clearance)
     constexpr double clearance = 5.0;
     const double halfW = sz[0] * 0.5 + clearance;
     const double halfD = sz[1] * 0.5 + clearance;
@@ -474,12 +678,11 @@ std::vector<std::pair<PartId, PartTransform>> BuildPlateScene::computeAutoArrang
         return out;
     }
 
-    // Sort largest-footprint first for tighter shelf packing, then center the packed group at (0, 0)
     std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
         return (a.width * a.depth) > (b.width * b.depth);
     });
 
-    const double maxRowWidth = m_plateRadius * 1.414; // inscribed square width inside circle
+    const double maxRowWidth = m_plateRadius * 1.414;
     double cursorX = 0.0;
     double cursorY = 0.0;
     double rowDepth = 0.0;
@@ -529,7 +732,6 @@ void BuildPlateScene::recomputeValidation() {
     constexpr double zEps = -1e-3;
     const double rSqMax = m_plateRadius * m_plateRadius;
 
-    // 1. Per-part cylindrical build-volume bounds check
     for (PartId id : m_partOrder) {
         ScenePart* p = m_parts[id].get();
         PartValidationFlags flags{};
@@ -539,7 +741,6 @@ void BuildPlateScene::recomputeValidation() {
             flags.belowBuildPlate = (wb.minZ < zEps);
             flags.aboveMaxHeight = (wb.maxZ > m_maxBuildHeight + 1e-3);
 
-            // Check the 4 XY AABB corners (fast & conservative; refine over vertices only if corner exceeds radius)
             const std::array<std::pair<double, double>, 4> xyCorners = {{
                 {wb.minX, wb.minY}, {wb.minX, wb.maxY}, {wb.maxX, wb.minY}, {wb.maxX, wb.maxY}
             }};
@@ -575,7 +776,6 @@ void BuildPlateScene::recomputeValidation() {
         }
     }
 
-    // 2. Pairwise 3D AABB overlap check across visible parts
     for (std::size_t i = 0; i < m_partOrder.size(); ++i) {
         ScenePart* a = m_parts[m_partOrder[i]].get();
         if (!a->visible) continue;
@@ -619,37 +819,67 @@ QString BuildPlateScene::validationSummaryText() const {
         .arg(m_warningPartCount == 1 ? "" : "s");
 }
 
-std::vector<InternalGuiModel> BuildPlateScene::createDllSnapshot(const QString& buildConfigPath,
-                                                                 const QString& stylesConfigPath,
-                                                                 const QString& stagingDir,
-                                                                 QString& outError) const {
-    std::vector<InternalGuiModel> snapshot;
-    constexpr std::size_t kMaxDllPathLen = 99; // sizeof(GuiData::path) - 1
+std::vector<Infrastructure::MarcJobModelSpec> BuildPlateScene::createMarcJobSnapshot(
+    const QString& buildConfigPath,
+    const QString& stylesConfigPath,
+    const QString& stagingDir,
+    bool requireShortPathsForV1,
+    QString& outError) const {
+    std::vector<Infrastructure::MarcJobModelSpec> snapshot;
 
-    const std::string buildCfgStd = QDir::toNativeSeparators(buildConfigPath).toStdString();
-    const std::string stylesCfgStd = QDir::toNativeSeparators(stylesConfigPath).toStdString();
+    const std::size_t maxPathLen = requireShortPathsForV1 ? 99u : (MARC_MAX_PATH_LEN - 1u);
+    QString effectiveBuildCfg = QDir::toNativeSeparators(buildConfigPath);
+    QString effectiveStylesCfg = QDir::toNativeSeparators(stylesConfigPath);
 
-    if (buildCfgStd.size() > kMaxDllPathLen || stylesCfgStd.size() > kMaxDllPathLen) {
-        outError = QString("Config JSON path exceeds the 99-character DLL buffer limit (%1 chars). "
-                           "Please place the config JSON in a shorter directory path.")
-                       .arg(std::max(buildCfgStd.size(), stylesCfgStd.size()));
+    // If V1 fallback requires <=99-char config paths and user's path is longer, stage config into temp dir
+    auto stageConfigIfLong = [&](QString& cfgPath, const QString& stagedName) -> bool {
+        if (cfgPath.isEmpty() || static_cast<std::size_t>(cfgPath.toUtf8().size()) <= maxPathLen) {
+            return true;
+        }
+        QDir dir(stagingDir);
+        if (!dir.exists() && !dir.mkpath(".")) {
+            outError = QString("Unable to create temporary staging directory: %1").arg(stagingDir);
+            return false;
+        }
+        const QString stagedCfg = QDir::toNativeSeparators(dir.filePath(stagedName));
+        if (static_cast<std::size_t>(stagedCfg.toUtf8().size()) > maxPathLen) {
+            outError = QString("Config path (%1 chars) and staged path (%2 chars) exceed DLL buffer limit (%3 chars).")
+                           .arg(cfgPath.toUtf8().size())
+                           .arg(stagedCfg.toUtf8().size())
+                           .arg(maxPathLen);
+            return false;
+        }
+        QFile::remove(stagedCfg);
+        if (!QFile::copy(cfgPath, stagedCfg)) {
+            outError = QString("Failed to stage configuration file to short path: %1").arg(stagedCfg);
+            return false;
+        }
+        cfgPath = stagedCfg;
+        return true;
+    };
+
+    if (!stageConfigIfLong(effectiveBuildCfg, QStringLiteral("bcfg.json")) ||
+        !stageConfigIfLong(effectiveStylesCfg, QStringLiteral("scfg.json"))) {
         return {};
     }
 
-    int modelNumber = 1;
     for (PartId id : m_partOrder) {
         const ScenePart* p = part(id);
         if (!p || !p->visible) {
             continue;
         }
 
-        QString effectivePath = QDir::toNativeSeparators(p->sourceFilePath);
-        const QString ext = QFileInfo(p->sourceFilePath).suffix().toLower();
-        const bool needsStaging = (ext != "stl") ||
-                                  (effectivePath.toUtf8().size() > static_cast<qsizetype>(kMaxDllPathLen)) ||
-                                  (std::abs(p->transform.scale - 1.0) > 1e-6);
+        const QFileInfo srcInfo(p->sourceFilePath);
+        QString effectiveStl = QDir::toNativeSeparators(p->sourceFilePath);
+        const QString ext = srcInfo.suffix().toLower();
+        const bool hasNonUnitScale = (std::abs(p->transform.scale - 1.0) > 1e-6);
+        const bool pathTooLong = (static_cast<std::size_t>(effectiveStl.toUtf8().size()) > maxPathLen);
+        const bool needsStaging = (ext != "stl") || pathTooLong || (requireShortPathsForV1 && hasNonUnitScale);
 
-        DllTransformParams dllParams = TransformMath::toDllParams(p->transform, p->rawBounds.center());
+        ExplicitPlacementParams explicitParams =
+            TransformMath::toExplicitPlacementParams(p->transform, p->worldBounds);
+        DllTransformParams v1Params =
+            TransformMath::toDllParams(p->transform, p->rawBounds.center());
 
         if (needsStaging) {
             QDir dir(stagingDir);
@@ -657,41 +887,80 @@ std::vector<InternalGuiModel> BuildPlateScene::createDllSnapshot(const QString& 
                 outError = QString("Failed to create temporary STL staging folder: %1").arg(stagingDir);
                 return {};
             }
-            const QString stagedFile = QDir::toNativeSeparators(dir.filePath(QString("part_%1.stl").arg(p->id)));
-            if (stagedFile.toUtf8().size() > static_cast<qsizetype>(kMaxDllPathLen)) {
-                outError = QString("Staged STL path exceeds 99-character DLL buffer limit: %1").arg(stagedFile);
+            const QString stagedFile = QDir::toNativeSeparators(dir.filePath(QString("p%1.stl").arg(p->id)));
+            if (static_cast<std::size_t>(stagedFile.toUtf8().size()) > maxPathLen) {
+                outError = QString("Staged STL path exceeds %1-character DLL buffer limit: %2")
+                               .arg(maxPathLen)
+                               .arg(stagedFile);
                 return {};
+            }
+
+            vtkSmartPointer<vtkPolyData> meshToWrite = p->mesh;
+            if (requireShortPathsForV1 && hasNonUnitScale) {
+                // Bake uniform scale directly into the staged mesh for V1 DLL compatibility
+                auto scaleXf = vtkSmartPointer<vtkTransform>::New();
+                scaleXf->Scale(p->transform.scale, p->transform.scale, p->transform.scale);
+                auto xfFilter = vtkSmartPointer<vtkTransformPolyDataFilter>::New();
+                xfFilter->SetInputData(p->mesh);
+                xfFilter->SetTransform(scaleXf);
+                xfFilter->Update();
+                meshToWrite = xfFilter->GetOutput();
+                explicitParams.scale = 1.0;
             }
 
             auto writer = vtkSmartPointer<vtkSTLWriter>::New();
             writer->SetFileName(stagedFile.toUtf8().constData());
             writer->SetFileTypeToBinary();
-            writer->SetInputData(p->mesh);
+            writer->SetInputData(meshToWrite);
             if (writer->Write() != 1) {
                 outError = QString("Failed to write temporary staged STL for '%1'.").arg(p->name);
                 return {};
             }
-            effectivePath = stagedFile;
+            effectiveStl = stagedFile;
         }
 
-        InternalGuiModel entry{};
-        entry.path = effectivePath.toStdString();
-        entry.buildconfig = buildCfgStd;
-        entry.stylesconfig = stylesCfgStd;
-        entry.model_number = modelNumber++;
-        entry.xpos = dllParams.xpos;
-        entry.ypos = dllParams.ypos;
-        entry.zpos = dllParams.zpos;
-        entry.roll = dllParams.rollRad;
-        entry.pitch = dllParams.pitchRad;
-        entry.yaw = dllParams.yawRad;
+        Infrastructure::MarcJobModelSpec spec;
+        spec.partId = static_cast<std::int32_t>(p->id);
+        spec.transformEpoch = p->transformEpoch;
+        spec.partName = p->name;
+        spec.originalStem = srcInfo.completeBaseName();
+        spec.effectiveStlPath = effectiveStl;
+        spec.buildConfigPath = effectiveBuildCfg;
+        spec.stylesConfigPath = effectiveStylesCfg;
+        spec.expectedWorldBounds = p->worldBounds;
+        spec.explicitPlacement = explicitParams;
+        spec.v1OriginPlacement = v1Params;
+        spec.generateSupports = true;
 
-        snapshot.push_back(std::move(entry));
+        snapshot.push_back(std::move(spec));
     }
 
     return snapshot;
 }
 
+std::vector<InternalGuiModel> BuildPlateScene::createDllSnapshot(const QString& buildConfigPath,
+                                                                 const QString& stylesConfigPath,
+                                                                 const QString& stagingDir,
+                                                                 QString& outError) const {
+    const auto specs = createMarcJobSnapshot(buildConfigPath, stylesConfigPath, stagingDir, true, outError);
+    std::vector<InternalGuiModel> out;
+    out.reserve(specs.size());
+    for (const auto& s : specs) {
+        InternalGuiModel entry{};
+        entry.path = s.effectiveStlPath.toStdString();
+        entry.buildconfig = s.buildConfigPath.toStdString();
+        entry.stylesconfig = s.stylesConfigPath.toStdString();
+        entry.model_number = s.partId;
+        entry.xpos = s.explicitPlacement.xpos;
+        entry.ypos = s.explicitPlacement.ypos;
+        entry.zpos = s.explicitPlacement.zpos;
+        entry.roll = s.explicitPlacement.rollRad;
+        entry.pitch = s.explicitPlacement.pitchRad;
+        entry.yaw = s.explicitPlacement.yawRad;
+        out.push_back(std::move(entry));
+    }
+    return out;
+}
+
 } // namespace Scene
 } // namespace MarcSLM
-

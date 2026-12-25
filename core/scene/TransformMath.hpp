@@ -3,6 +3,8 @@
 
 #include "PartTransform.hpp"
 #include <array>
+#include <cstddef>
+#include <vector>
 
 namespace MarcSLM {
 namespace Scene {
@@ -74,6 +76,24 @@ public:
      * Used by the automated Visual-to-DLL Transform Parity verification suite.
      */
     static Vec3 evaluateDllVertex(const DllTransformParams& dllParams, const Vec3& rawVertex, double scale = 1.0) noexcept;
+
+    /**
+     * @brief Computes V2 pivot-invariant explicit placement parameters from PartTransform
+     *        and the exact post-rotation world AABB of the mesh.
+     */
+    static ExplicitPlacementParams toExplicitPlacementParams(const PartTransform& transform,
+                                                             const Aabb3& exactWorldBounds) noexcept;
+
+    /**
+     * @brief Evaluates the V2 DLL explicit-placement vertex pipeline over a full vertex set:
+     *   1. v1 = Rz(yaw) * Ry(pitch) * Rx(roll) * (scale * v)
+     *   2. Compute exact AABB of {v1}
+     *   3. Shift {v1} so rotated AABB XY center == (xpos, ypos) and minZ == zpos.
+     * Proves zero-approximation, pivot-invariant parity against toWorldMatrix().
+     */
+    static std::vector<Vec3> evaluateExplicitPlacementVertices(const ExplicitPlacementParams& params,
+                                                               const Vec3* rawVertices,
+                                                               std::size_t count);
 };
 
 } // namespace Scene

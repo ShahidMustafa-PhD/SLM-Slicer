@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QHeaderView>
 #include <QMenu>
+#include <QMetaObject>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QTreeWidget>
@@ -46,7 +47,7 @@ SceneObjectListWidget::SceneObjectListWidget(Scene::BuildPlateScene* scene,
 
     m_tree = new QTreeWidget(this);
     m_tree->setColumnCount(2);
-    m_tree->setHeaderLabels({tr("Build Plate"), tr("Size (mm)")});
+    m_tree->setHeaderLabels({tr("Build Plate"), tr("Size / Z")});
     m_tree->setRootIsDecorated(false);
     m_tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -76,37 +77,88 @@ SceneObjectListWidget::SceneObjectListWidget(Scene::BuildPlateScene* scene,
     });
     connect(m_tree, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint& point) {
         const auto ids = selectedIds();
-        if (ids.isEmpty()) {
+        if (ids.isEmpty() || !m_scene) {
             return;
         }
+        const Scene::PartId primaryId = ids.back();
+        const Scene::ScenePart* primaryPart = m_scene->part(primaryId);
+
         QMenu menu(this);
+        QAction* genSup = menu.addAction(tr("Generate / Update Supports"));
+        QAction* toggleSup = nullptr;
+        QAction* clearSup = nullptr;
+        if (primaryPart && primaryPart->support.mesh != nullptr) {
+            toggleSup = menu.addAction(primaryPart->support.visible
+                                           ? tr("Hide Part Supports")
+                                           : tr("Show Part Supports"));
+            clearSup = menu.addAction(tr("Clear Part Supports"));
+        }
+        QAction* loadSupStl = menu.addAction(tr("Load Support STL..."));
+        menu.addSeparator();
         QAction* duplicate = menu.addAction(tr("Duplicate"));
         QAction* focus = menu.addAction(tr("Focus Camera"));
         QAction* reset = menu.addAction(tr("Reset Transform"));
         QAction* arrange = menu.addAction(tr("Auto-Arrange All"));
         menu.addSeparator();
         QAction* remove = menu.addAction(tr("Delete"));
+
         QAction* chosen = menu.exec(m_tree->viewport()->mapToGlobal(point));
-        if (chosen == duplicate) duplicateSelection();
-        else if (chosen == focus) emit focusPartRequested(ids.back());
-        else if (chosen == reset) resetSelection();
-        else if (chosen == arrange) autoArrange();
-        else if (chosen == remove) deleteSelection();
+        if (!chosen) return;
+
+        if (chosen == genSup) {
+            emit generateSupportsForPartRequested(primaryId);
+        } else if (toggleSup && chosen == toggleSup && primaryPart) {
+            m_scene->setPartSupportsVisible(primaryId, !primaryPart->support.visible);
+        } else if (clearSup && chosen == clearSup) {
+            for (Scene::PartId id : ids) {
+                m_scene->clearPartSupports(id);
+            }
+        } else if (chosen == loadSupStl) {
+            const QString stl = QFileDialog::getOpenFileName(
+                this, tr("Select Support Structure STL"), QString(), tr("STL Files (*.stl)"));
+            if (!stl.isEmpty()) {
+                emit loadSupportStlForPartRequested(primaryId, stl);
+            }
+        } else if (chosen == duplicate) {
+            duplicateSelection();
+        } else if (chosen == focus) {
+            emit focusPartRequested(primaryId);
+        } else if (chosen == reset) {
+            resetSelection();
+        } else if (chosen == arrange) {
+            autoArrange();
+        } else if (chosen == remove) {
+            deleteSelection();
+        }
     });
 
     if (m_scene) {
-        connect(m_scene, &Scene::BuildPlateScene::partAdded, this, [this](int) { rebuild(); });
-        connect(m_scene, &Scene::BuildPlateScene::partRemoved, this, [this](int) { rebuild(); });
-        connect(m_scene, &Scene::BuildPlateScene::sceneCleared, this, &SceneObjectListWidget::rebuild);
-        connect(m_scene, &Scene::BuildPlateScene::partTransformChanged, this, [this](int) { rebuild(); });
-        connect(m_scene, &Scene::BuildPlateScene::partVisibilityChanged, this, [this](int, bool) { rebuild(); });
+        connect(m_scene, &Scene::BuildPlateScene::partAdded, this, [this](int) { scheduleRebuild(); });
+        connect(m_scene, &Scene::BuildPlateScene::partRemoved, this, [this](int) { scheduleRebuild(); });
+        connect(m_scene, &Scene::BuildPlateScene::sceneCleared, this, &SceneObjectListWidget::scheduleRebuild);
+        connect(m_scene, &Scene::BuildPlateScene::partTransformChanged, this, [this](int) { scheduleRebuild(); });
+        connect(m_scene, &Scene::BuildPlateScene::partVisibilityChanged, this, [this](int, bool) { scheduleRebuild(); });
+        connect(m_scene, &Scene::BuildPlateScene::partSupportChanged, this, [this](int) { scheduleRebuild(); });
         connect(m_scene, &Scene::BuildPlateScene::selectionChanged, this, [this](const QList<int>&) {
-            if (!m_syncing) rebuild();
+            if (!m_syncing) scheduleRebuild();
         });
-        connect(m_scene, &Scene::BuildPlateScene::validationChanged, this, &SceneObjectListWidget::rebuild);
+        connect(m_scene, &Scene::BuildPlateScene::validationChanged, this, &SceneObjectListWidget::scheduleRebuild);
     }
 
     rebuild();
+}
+
+void SceneObjectListWidget::scheduleRebuild() {
+    if (m_rebuildScheduled) {
+        return;
+    }
+    m_rebuildScheduled = true;
+    // Defer m_tree->clear() to the next event-loop tick so QTreeWidget::itemChanged
+    // never destroys an item while Qt is still processing it on the call stack.
+    QMetaObject::invokeMethod(this, [this]() {
+        m_rebuildScheduled = false;
+        rebuild();
+    }, Qt::QueuedConnection);
 }
 
 QList<Scene::PartId> SceneObjectListWidget::selectedIds() const {
@@ -127,16 +179,34 @@ void SceneObjectListWidget::rebuild() {
 
     for (const Scene::ScenePart* part : m_scene->allPartsOrdered()) {
         const Scene::Vec3 size = part->worldBounds.size();
-        QString name = part->name;
+        QString label = part->name;
         if (part->validation.hasWarning()) {
-            name.prepend(QStringLiteral("! "));
+            label.prepend(QStringLiteral("! "));
         }
+        switch (part->support.state) {
+        case Scene::PartSupportState::Generating:
+            label.append(QStringLiteral(" [Sup...]"));
+            break;
+        case Scene::PartSupportState::Fresh:
+            label.append(part->support.visible ? QStringLiteral(" [Sup]")
+                                               : QStringLiteral(" [Sup hidden]"));
+            break;
+        case Scene::PartSupportState::Stale:
+            label.append(QStringLiteral(" [Sup: Stale]"));
+            break;
+        case Scene::PartSupportState::Error:
+            label.append(QStringLiteral(" [Sup: Err]"));
+            break;
+        case Scene::PartSupportState::None:
+            break;
+        }
+
         auto* item = new QTreeWidgetItem(m_tree, {
-            name,
-            QString("%1 x %2 x %3")
+            label,
+            QString("%1x%2 | Z=%3")
                 .arg(size[0], 0, 'f', 1)
                 .arg(size[1], 0, 'f', 1)
-                .arg(size[2], 0, 'f', 1)
+                .arg(part->worldBounds.minZ, 0, 'f', 1)
         });
         item->setData(0, kPartIdRole, part->id);
         item->setFlags(item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable);
@@ -145,6 +215,8 @@ void SceneObjectListWidget::rebuild() {
         if (part->validation.hasWarning()) {
             item->setForeground(0, QBrush(QColor(0xC0, 0x39, 0x2B)));
             item->setToolTip(1, m_scene->validationSummaryText());
+        } else if (part->support.state == Scene::PartSupportState::Stale) {
+            item->setForeground(0, QBrush(QColor(0xB7, 0x79, 0x1F)));
         }
         if (m_scene->isSelected(part->id)) {
             item->setSelected(true);
@@ -209,6 +281,7 @@ void SceneObjectListWidget::resetSelection() {
         if (const Scene::ScenePart* part = m_scene->part(id)) {
             before.emplace_back(id, part->transform);
             Scene::PartTransform reset;
+            reset.zLift = 0.0;
             reset.translation = {-part->rawBounds.center()[0],
                                  -part->rawBounds.center()[1],
                                  -part->rawBounds.minZ};

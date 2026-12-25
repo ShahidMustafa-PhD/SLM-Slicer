@@ -1,74 +1,52 @@
-﻿{
+{
   "version": 6,
-  "cmakeMinimumRequired": {
-    "major": 3,
-    "minor": 21,
-    "patch": 0
-  },
-
+  "cmakeMinimumRequired": { "major": 3, "minor": 28, "patch": 0 },
   "configurePresets": [
     {
-      "name": "msvc-ninja-release",
-      "displayName": "MSVC x64 Release (Ninja + vcpkg)",
+      "name": "base",
+      "hidden": true,
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build-msvc-release",
-      "architecture": {
-        "value": "x64",
-        "strategy": "external"
-      },
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "architecture": { "value": "x64", "strategy": "external" },
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_TOOLCHAIN_FILE": "C:/vcpkg/scripts/buildsystems/vcpkg.cmake",
-        "VCPKG_TARGET_TRIPLET": "x64-windows",
-        "VCPKG_FEATURE_FLAGS": "manifests",
-        "CMAKE_INSTALL_PREFIX": "${sourceDir}/install-msvc-release"
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_INSTALL_PREFIX": "${sourceDir}/install/${presetName}"
       },
-      "environment": {
-        "CC": "cl",
-        "CXX": "cl"
+      "environment": { "CC": "cl", "CXX": "cl" }
+    },
+    {
+      "name": "debug",
+      "displayName": "App - Debug Symbols, Unoptimized (Ninja, MSVC, matches static VTK /MD)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "/MD /Zi /Od /Ob0 /DNDEBUG"
       }
     },
     {
-      "name": "msvc-ninja-debug",
-      "displayName": "MSVC x64 Debug (Ninja + vcpkg)",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build-msvc-debug",
-      "architecture": {
-        "value": "x64",
-        "strategy": "external"
-      },
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_TOOLCHAIN_FILE": "C:/vcpkg/scripts/buildsystems/vcpkg.cmake",
-        "VCPKG_TARGET_TRIPLET": "x64-windows",
-        "VCPKG_FEATURE_FLAGS": "manifests",
-        "CMAKE_INSTALL_PREFIX": "${sourceDir}/install-msvc-debug"
-      },
-      "environment": {
-        "CC": "cl",
-        "CXX": "cl"
-      }
+      "name": "release",
+      "displayName": "App - Release (Ninja, MSVC)",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "core-tests",
+      "displayName": "Core only + unit tests (no Qt/VTK, seconds)",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "MARC_CORE_ONLY": "ON", "BUILD_TESTING": "ON" }
     }
   ],
-
   "buildPresets": [
+    { "name": "debug", "configurePreset": "debug" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "release-install", "configurePreset": "release", "targets": ["install"] },
+    { "name": "core-tests", "configurePreset": "core-tests" }
+  ],
+  "testPresets": [
     {
-      "name": "msvc-release",
-      "configurePreset": "msvc-ninja-release"
-    },
-    {
-      "name": "msvc-release-install",
-      "configurePreset": "msvc-ninja-release",
-      "targets": [ "install" ]
-    },
-    {
-      "name": "msvc-debug",
-      "configurePreset": "msvc-ninja-debug"
-    },
-    {
-      "name": "msvc-debug-install",
-      "configurePreset": "msvc-ninja-debug",
-      "targets": [ "install" ]
+      "name": "core-tests",
+      "configurePreset": "core-tests",
+      "output": { "outputOnFailure": true }
     }
   ]
 }

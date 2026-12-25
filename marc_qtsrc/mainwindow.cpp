@@ -1,23 +1,29 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 
-#include <QVBoxLayout>
-#include <QHBoxLayout>
-#include <QPropertyAnimation>
-#include <QGraphicsOpacityEffect>
-#include <QFileInfo>
-#include <QMetaObject>
-#include <QtConcurrent/QtConcurrent>
-#include <QThread>
-#include <QLabel>
-#include <QFrame>
-#include <QGridLayout>
-#include <QIcon>
 #include <QAction>
-#include <QKeySequence>
-#include <QTemporaryDir>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDebug>
 #include <QDir>
+#include <QFileInfo>
+#include <QFrame>
+#include <QGraphicsOpacityEffect>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QIcon>
+#include <QKeySequence>
+#include <QLabel>
+#include <QMetaObject>
+#include <QPropertyAnimation>
+#include <QPushButton>
+#include <QStatusBar>
+#include <QTemporaryDir>
+#include <QThread>
 #include <QUndoStack>
+#include <QVBoxLayout>
+
+#include "../core/scene/TransformMath.hpp"
 
 // ============================================================================
 // Constructor and Destructor
@@ -27,24 +33,34 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , m_scene(new MarcSLM::Scene::BuildPlateScene(100.0, 200.0, this))
     , m_undoStack(new QUndoStack(this))
+    , m_apiService(std::make_unique<MarcSLM::Infrastructure::MarcApiService>())
+    , m_supportController(new MarcSLM::Infrastructure::SupportPreviewController(m_scene, m_apiService.get(), this))
     , scene(new QGraphicsScene(this))
-    , svgItem(nullptr)
 {
-    // Main container widget
     QWidget *central = new QWidget(this);
     this->setCentralWidget(central);
 
-    // Setup UI components
     this->setupUserInterface(central);
+    this->updateSidebarStatistics();
 }
 
 MainWindow::~MainWindow()
 {
-    if (m_sliceThread && m_sliceThread->isRunning()) {
-        m_sliceThread->requestInterruption();
-        m_sliceThread->wait();
+    if (m_supportController) {
+        m_supportController->cancelAndWait();
     }
-    cleanupGuiDataStructures();
+    if (QThread *thread = m_sliceThread.data()) {
+        QObject::disconnect(thread, nullptr, this, nullptr);
+        m_sliceThread.clear();
+        if (m_apiService) {
+            m_apiService->cancelActiveOperation();
+        }
+        if (thread->isRunning()) {
+            thread->requestInterruption();
+            thread->wait();
+        }
+        delete thread;
+    }
     m_sliceStagingDir.reset();
     if (ui) {
         delete ui;
@@ -63,7 +79,6 @@ void MainWindow::setupUserInterface(QWidget *centralWidget)
         setCentralWidget(centralWidget);
     }
 
-    // Apply global stylesheet for consistency
     centralWidget->setStyleSheet(
         "QMainWindow, QWidget {"
         "  background-color: #FFFFFF;"
@@ -78,37 +93,29 @@ void MainWindow::setupUserInterface(QWidget *centralWidget)
         "}"
     );
 
-    // Main vertical layout
     QVBoxLayout *mainLayout = new QVBoxLayout(centralWidget);
     mainLayout->setContentsMargins(0, 0, 0, 0);
     mainLayout->setSpacing(0);
 
-    // Create ribbon bar
     createRibbonBar(mainLayout, centralWidget);
 
-    // Horizontal container for sidebars and content
     QWidget *horizontalContainer = new QWidget(centralWidget);
     QHBoxLayout *horizontalLayout = new QHBoxLayout(horizontalContainer);
     horizontalLayout->setContentsMargins(0, 0, 0, 0);
     horizontalLayout->setSpacing(0);
 
-    // Create sidebar and content areas
     createLeftSidebar(centralWidget, horizontalLayout);
     createContentArea(centralWidget, horizontalLayout);
     createRightSidebar(centralWidget, horizontalLayout);
 
-    // Add to main layout
     mainLayout->addWidget(horizontalContainer);
 
-    // Connect signals and apply styles
     connectSignalsAndSlots();
     applyStylesheets();
 
-    // Set window defaults
     this->setWindowTitle("MarcSLM - Professional 3D Model Slicer");
     this->setWindowIcon(QIcon(":/icons/app_icon.png"));
-    
-    // Enhanced status bar
+
     statusBar()->setStyleSheet(
         "QStatusBar {"
         "  background-color: #F5F6FA;"
@@ -119,47 +126,79 @@ void MainWindow::setupUserInterface(QWidget *centralWidget)
         "}"
     );
     statusBar()->showMessage("Ready");
-    
-    resize(1400, 900);
-    setMinimumSize(1200, 800);
+
+    resize(1460, 920);
+    setMinimumSize(1240, 800);
 }
 
 void MainWindow::createRibbonBar(QVBoxLayout *mainLayout, QWidget *centralWidget)
 {
     QWidget *ribbonBar = new QWidget(centralWidget);
+    ribbonBar->setObjectName(QStringLiteral("ribbonBar"));
     ribbonBar->setStyleSheet(
-        "QWidget {"
+        "QWidget#ribbonBar {"
         "  background-color: #2C3E50;"
         "  border-bottom: 1px solid #34495E;"
         "}"
-        "QPushButton {"
-        "  padding: 8px 16px;"
+        "QWidget#ribbonBar QPushButton {"
+        "  padding: 8px 14px;"
         "  font-size: 13px;"
         "  font-weight: 500;"
         "  background-color: #3498DB;"
         "  color: white;"
         "  border: none;"
         "  border-radius: 4px;"
-        "  margin: 0px 4px;"
+        "  margin: 0px 3px;"
         "}"
-        "QPushButton:hover {"
+        "QWidget#ribbonBar QPushButton:hover {"
         "  background-color: #2980B9;"
         "}"
-        "QPushButton:pressed {"
+        "QWidget#ribbonBar QPushButton:pressed {"
         "  background-color: #1F618D;"
         "}"
-        "QPushButton:disabled {"
+        "QWidget#ribbonBar QPushButton:disabled {"
         "  background-color: #95A5A6;"
         "  color: #7F8C8D;"
+        "}"
+        "QWidget#ribbonBar QCheckBox {"
+        "  background-color: transparent;"
+        "  color: #ECF0F1;"
+        "  font-size: 12px;"
+        "  font-weight: 500;"
+        "  padding: 0px 6px;"
+        "}"
+        "QWidget#ribbonBar QComboBox {"
+        "  background-color: #FFFFFF;"
+        "  color: #2C3E50;"
+        "  border: 1px solid #BDC3C7;"
+        "  border-radius: 4px;"
+        "  padding: 5px 10px;"
+        "  font-size: 12px;"
+        "  font-weight: 500;"
+        "  min-width: 195px;"
+        "}"
+        "QWidget#ribbonBar QComboBox:hover {"
+        "  border: 1px solid #3498DB;"
+        "}"
+        "QWidget#ribbonBar QComboBox::drop-down {"
+        "  border: none;"
+        "  width: 22px;"
+        "}"
+        "QWidget#ribbonBar QComboBox QAbstractItemView {"
+        "  background-color: #FFFFFF;"
+        "  color: #2C3E50;"
+        "  border: 1px solid #BDC3C7;"
+        "  selection-background-color: #3498DB;"
+        "  selection-color: #FFFFFF;"
+        "  outline: 0;"
         "}"
     );
     ribbonBar->setFixedHeight(55);
 
     QHBoxLayout *ribbonLayout = new QHBoxLayout(ribbonBar);
     ribbonLayout->setContentsMargins(12, 8, 12, 8);
-    ribbonLayout->setSpacing(8);
+    ribbonLayout->setSpacing(6);
 
-    // Logo/Title area
     QLabel *logoLabel = new QLabel("MarcSLM", ribbonBar);
     logoLabel->setStyleSheet(
         "QLabel {"
@@ -171,56 +210,78 @@ void MainWindow::createRibbonBar(QVBoxLayout *mainLayout, QWidget *centralWidget
     );
     ribbonLayout->addWidget(logoLabel);
 
-    // Separator
     QFrame *separator1 = new QFrame(ribbonBar);
     separator1->setFrameShape(QFrame::VLine);
     separator1->setStyleSheet("QFrame { color: #34495E; }");
     ribbonLayout->addWidget(separator1);
 
-    // File operations section
-    btnSlice = new QPushButton("🚀  Slice", ribbonBar);
+    btnSlice = new QPushButton(QStringLiteral("Slice"), ribbonBar);
+    btnSlice->setToolTip(tr("Slice all visible parts and export .marc build file using current placement mode"));
     btnSlice->setStyleSheet(
         "QPushButton {"
-        "  padding: 8px 24px;"
+        "  padding: 8px 22px;"
         "  font-size: 13px;"
         "  font-weight: 600;"
         "  background-color: #27AE60;"
         "  color: white;"
         "  border: none;"
         "  border-radius: 4px;"
-        "  margin: 0px 4px;"
+        "  margin: 0px 3px;"
         "}"
-        "QPushButton:hover {"
-        "  background-color: #229954;"
-        "}"
-        "QPushButton:pressed {"
-        "  background-color: #1E8449;"
-        "}"
-        "QPushButton:disabled {"
-        "  background-color: #95A5A6;"
-        "  color: #7F8C8D;"
-        "}"
+        "QPushButton:hover { background-color: #229954; }"
+        "QPushButton:pressed { background-color: #1E8449; }"
+        "QPushButton:disabled { background-color: #95A5A6; color: #7F8C8D; }"
     );
 
-    btnConfigIni = new QPushButton("📋  Add Config", ribbonBar);
-    btnShowHatches = new QPushButton("👁️  Preview", ribbonBar);
+    btnGenerateSupports = new QPushButton(QStringLiteral("Generate Supports"), ribbonBar);
+    btnGenerateSupports->setToolTip(tr("Generate / update 3D support structures on the build plate (Ctrl+G)"));
+    btnGenerateSupports->setStyleSheet(
+        "QPushButton {"
+        "  padding: 8px 16px;"
+        "  font-size: 13px;"
+        "  font-weight: 600;"
+        "  background-color: #D35400;"
+        "  color: white;"
+        "  border: none;"
+        "  border-radius: 4px;"
+        "  margin: 0px 3px;"
+        "}"
+        "QPushButton:hover { background-color: #BA4A00; }"
+        "QPushButton:pressed { background-color: #A04000; }"
+        "QPushButton:disabled { background-color: #95A5A6; color: #7F8C8D; }"
+    );
+
+    chkAutoSupports = new QCheckBox(tr("Auto-Update Supports"), ribbonBar);
+    chkAutoSupports->setToolTip(tr("Automatically regenerate 3D support preview (debounced) when parts move or rotate"));
+    chkAutoSupports->setChecked(false);
+
+    btnConfigIni = new QPushButton(QStringLiteral("Add Config JSON"), ribbonBar);
+    btnConfigIni->setToolTip(tr("Load marc_build_config.json (JSONC supported)"));
+    btnShowHatches = new QPushButton(QStringLiteral("Layer Preview"), ribbonBar);
 
     ribbonLayout->addWidget(btnSlice);
+    ribbonLayout->addWidget(btnGenerateSupports);
+    ribbonLayout->addWidget(chkAutoSupports);
     ribbonLayout->addWidget(btnConfigIni);
     ribbonLayout->addWidget(btnShowHatches);
 
-    // Separator
     QFrame *separator2 = new QFrame(ribbonBar);
     separator2->setFrameShape(QFrame::VLine);
     separator2->setStyleSheet("QFrame { color: #34495E; }");
     ribbonLayout->addWidget(separator2);
 
-    // Settings section
-    btnSettings = new QPushButton("⚙️  Settings", ribbonBar);
+    cmbPlacementMode = new QComboBox(ribbonBar);
+    cmbPlacementMode->addItem(tr("Placement: GUI Explicit XYZ"), static_cast<int>(MARC_PLACEMENT_GUI_EXPLICIT_XYZ));
+    cmbPlacementMode->addItem(tr("Placement: DLL Auto-Arrange"), static_cast<int>(MARC_PLACEMENT_AUTO_ARRANGE));
+    cmbPlacementMode->setCurrentIndex(0);
+    cmbPlacementMode->setToolTip(
+        tr("GUI Explicit XYZ passes exact user-chosen build-plate (X, Y, Z) coordinates directly to the slicer DLL."));
+    ribbonLayout->addWidget(cmbPlacementMode);
+
+    btnSettings = new QPushButton(QStringLiteral("Settings"), ribbonBar);
     ribbonLayout->addWidget(btnSettings);
 
     ribbonLayout->addStretch();
-
     mainLayout->addWidget(ribbonBar);
 }
 
@@ -238,46 +299,23 @@ void MainWindow::createLeftSidebar(QWidget *centralWidget, QHBoxLayout *horizont
         "  font-size: 12px;"
         "  padding: 8px 12px;"
         "}"
-        "QProgressBar {"
-        "  border: 1px solid #BDC3C7;"
-        "  background-color: #ECF0F1;"
-        "  border-radius: 4px;"
-        "  text-align: center;"
-        "  color: #2C3E50;"
-        "}"
-        "QProgressBar::chunk {"
-        "  background-color: #3498DB;"
-        "  border-radius: 3px;"
-        "}"
     );
-    leftSidebar->setMinimumWidth(280);
-    leftSidebar->setMaximumWidth(350);
+    leftSidebar->setMinimumWidth(290);
+    leftSidebar->setMaximumWidth(360);
 
     QVBoxLayout *leftSidebarLayout = new QVBoxLayout(leftSidebar);
     leftSidebarLayout->setContentsMargins(12, 12, 12, 12);
-    leftSidebarLayout->setSpacing(12);
+    leftSidebarLayout->setSpacing(10);
 
-    // Models section header
     QLabel *modelsLabel = new QLabel("MODELS", leftSidebar);
     modelsLabel->setStyleSheet(
-        "QLabel {"
-        "  color: #2C3E50;"
-        "  font-weight: 700;"
-        "  font-size: 11px;"
-        "  letter-spacing: 1px;"
-        "  padding: 8px 0px;"
-        "}"
+        "QLabel { color: #2C3E50; font-weight: 700; font-size: 11px; letter-spacing: 1px; padding: 4px 0px; }"
     );
     leftSidebarLayout->addWidget(modelsLabel);
 
-    // Model list area (placeholder for future expansion)
     QWidget *modelListContainer = new QWidget(leftSidebar);
     modelListContainer->setStyleSheet(
-        "QWidget {"
-        "  background-color: white;"
-        "  border: 1px solid #ECF0F1;"
-        "  border-radius: 4px;"
-        "}"
+        "QWidget { background-color: white; border: 1px solid #ECF0F1; border-radius: 4px; }"
     );
     QVBoxLayout *modelListLayout = new QVBoxLayout(modelListContainer);
     modelListLayout->setContentsMargins(8, 8, 8, 8);
@@ -293,28 +331,32 @@ void MainWindow::createLeftSidebar(QWidget *centralWidget, QHBoxLayout *horizont
             this, [this](int id) {
                 if (m_viewport) m_viewport->focusPart(id);
             });
+    connect(m_objectList, &MarcSLM::Presentation::SceneObjectListWidget::generateSupportsForPartRequested,
+            this, [this](int partId) {
+                if (m_supportController) {
+                    m_supportController->requestSupportPreview(partId, true);
+                }
+            });
+    connect(m_objectList, &MarcSLM::Presentation::SceneObjectListWidget::loadSupportStlForPartRequested,
+            this, [this](int partId, const QString& stlPath) {
+                if (m_supportController) {
+                    m_supportController->loadSupportStlForPart(partId, stlPath);
+                }
+            });
     modelListLayout->addWidget(m_objectList);
-
     modelListContainer->setLayout(modelListLayout);
     leftSidebarLayout->addWidget(modelListContainer, 1);
 
-    // Progress section
     QLabel *statusLabel = new QLabel("OPERATION STATUS", leftSidebar);
     statusLabel->setStyleSheet(
-        "QLabel {"
-        "  color: #2C3E50;"
-        "  font-weight: 700;"
-        "  font-size: 11px;"
-        "  letter-spacing: 1px;"
-        "  padding: 8px 0px;"
-        "}"
+        "QLabel { color: #2C3E50; font-weight: 700; font-size: 11px; letter-spacing: 1px; padding: 4px 0px; }"
     );
     leftSidebarLayout->addWidget(statusLabel);
 
     progressBar = new QProgressBar(leftSidebar);
     progressBar->setOrientation(Qt::Horizontal);
     progressBar->setMinimumHeight(24);
-    progressBar->setRange(0, 0);  // Indeterminate mode
+    progressBar->setRange(0, 0);
     progressBar->setVisible(false);
     progressBar->setTextVisible(true);
     progressBar->setStyleSheet(
@@ -329,139 +371,105 @@ void MainWindow::createLeftSidebar(QWidget *centralWidget, QHBoxLayout *horizont
         "  padding: 2px;"
         "}"
         "QProgressBar::chunk {"
-        "  background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,"
-        "    stop:0 #3498DB, stop:1 #2980B9);"
+        "  background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #3498DB, stop:1 #2980B9);"
         "  border-radius: 3px;"
         "}"
     );
     leftSidebarLayout->addWidget(progressBar);
 
-    // Statistics section
-    QLabel *statsLabel = new QLabel("STATISTICS", leftSidebar);
+    QLabel *statsLabel = new QLabel("BUILD ENVIRONMENT", leftSidebar);
     statsLabel->setStyleSheet(
-        "QLabel {"
-        "  color: #2C3E50;"
-        "  font-weight: 700;"
-        "  font-size: 11px;"
-        "  letter-spacing: 1px;"
-        "  padding: 8px 0px;"
-        "}"
+        "QLabel { color: #2C3E50; font-weight: 700; font-size: 11px; letter-spacing: 1px; padding: 4px 0px; }"
     );
     leftSidebarLayout->addWidget(statsLabel);
 
     QWidget *statsContainer = new QWidget(leftSidebar);
     statsContainer->setStyleSheet(
-        "QWidget {"
-        "  background-color: white;"
-        "  border: 1px solid #ECF0F1;"
-        "  border-radius: 4px;"
-        "}"
+        "QWidget { background-color: white; border: 1px solid #ECF0F1; border-radius: 4px; }"
     );
     QGridLayout *statsLayout = new QGridLayout(statsContainer);
     statsLayout->setContentsMargins(8, 8, 8, 8);
-    statsLayout->setSpacing(8);
+    statsLayout->setSpacing(6);
 
-    // Model count
     QLabel *countLbl = new QLabel("Models:", statsContainer);
-    countLbl->setStyleSheet("QLabel { color: #7F8C8D; font-size: 11px; }");
-    QLabel *countVal = new QLabel("0", statsContainer);
-    countVal->setStyleSheet("QLabel { color: #2C3E50; font-weight: 600; font-size: 12px; }");
+    countLbl->setStyleSheet("QLabel { color: #7F8C8D; font-size: 11px; padding: 2px; }");
+    m_modelCountLabel = new QLabel("0", statsContainer);
+    m_modelCountLabel->setStyleSheet("QLabel { color: #2C3E50; font-weight: 600; font-size: 12px; padding: 2px; }");
     statsLayout->addWidget(countLbl, 0, 0);
-    statsLayout->addWidget(countVal, 0, 1, Qt::AlignRight);
+    statsLayout->addWidget(m_modelCountLabel, 0, 1, Qt::AlignRight);
 
-    // Config status
     QLabel *configLbl = new QLabel("Config:", statsContainer);
-    configLbl->setStyleSheet("QLabel { color: #7F8C8D; font-size: 11px; }");
-    QLabel *configVal = new QLabel("Not Set", statsContainer);
-    configVal->setStyleSheet("QLabel { color: #E74C3C; font-weight: 600; font-size: 11px; }");
+    configLbl->setStyleSheet("QLabel { color: #7F8C8D; font-size: 11px; padding: 2px; }");
+    m_configStatusLabel = new QLabel("Not Set", statsContainer);
+    m_configStatusLabel->setStyleSheet("QLabel { color: #E74C3C; font-weight: 600; font-size: 11px; padding: 2px; }");
     statsLayout->addWidget(configLbl, 1, 0);
-    statsLayout->addWidget(configVal, 1, 1, Qt::AlignRight);
+    statsLayout->addWidget(m_configStatusLabel, 1, 1, Qt::AlignRight);
+
+    QLabel *abiLbl = new QLabel("Slicer DLL:", statsContainer);
+    abiLbl->setStyleSheet("QLabel { color: #7F8C8D; font-size: 11px; padding: 2px; }");
+    m_dllAbiStatusLabel = new QLabel("Probing...", statsContainer);
+    m_dllAbiStatusLabel->setStyleSheet("QLabel { color: #7F8C8D; font-weight: 600; font-size: 11px; padding: 2px; }");
+    statsLayout->addWidget(abiLbl, 2, 0);
+    statsLayout->addWidget(m_dllAbiStatusLabel, 2, 1, Qt::AlignRight);
 
     statsContainer->setLayout(statsLayout);
     leftSidebarLayout->addWidget(statsContainer);
 
-    leftSidebarLayout->addStretch();
     leftSidebar->setLayout(leftSidebarLayout);
-
     horizontalLayout->addWidget(leftSidebar, 0);
 }
 
 void MainWindow::createContentArea(QWidget *centralWidget, QHBoxLayout *horizontalLayout)
 {
     contentArea = new QWidget(centralWidget);
-    contentArea->setStyleSheet(
-        "QWidget {"
-        "  background-color: #FFFFFF;"
-        "  border: none;"
-        "}"
-    );
+    contentArea->setStyleSheet("QWidget { background-color: #FFFFFF; border: none; }");
     contentArea->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
     QVBoxLayout *contentLayout = new QVBoxLayout(contentArea);
     contentLayout->setContentsMargins(0, 0, 0, 0);
     contentLayout->setSpacing(0);
 
-    // Viewport header
     QWidget *viewportHeader = new QWidget(contentArea);
     viewportHeader->setStyleSheet(
-        "QWidget {"
-        "  background-color: #F5F6FA;"
-        "  border-bottom: 1px solid #ECF0F1;"
-        "}"
-        "QLabel {"
-        "  color: #2C3E50;"
-        "  font-weight: 600;"
-        "}"
+        "QWidget { background-color: #F5F6FA; border-bottom: 1px solid #ECF0F1; }"
+        "QLabel { color: #2C3E50; font-weight: 600; }"
     );
     viewportHeader->setFixedHeight(45);
 
     QHBoxLayout *headerLayout = new QHBoxLayout(viewportHeader);
-    headerLayout->setContentsMargins(16, 0, 16, 0);
-    headerLayout->setSpacing(12);
-
-    QLabel *viewportIcon = new QLabel("🖼️", viewportHeader);
-    viewportIcon->setStyleSheet("QLabel { font-size: 14px; }");
-    viewportIcon->setFixedWidth(24);
+    headerLayout->setContentsMargins(12, 0, 12, 0);
+    headerLayout->setSpacing(8);
 
     QLabel *viewportLabel = new QLabel("3D VIEWPORT", viewportHeader);
-    viewportLabel->setStyleSheet(
-        "QLabel {"
-        "  color: #2C3E50;"
-        "  font-weight: 600;"
-        "  font-size: 12px;"
-        "}"
-    );
-
-    headerLayout->addWidget(viewportIcon);
+    viewportLabel->setStyleSheet("QLabel { color: #2C3E50; font-weight: 700; font-size: 11px; }");
     headerLayout->addWidget(viewportLabel);
-    
-    // Viewport tools
+
     QWidget *viewModeContainer = new QWidget(viewportHeader);
     QHBoxLayout *viewModeLayout = new QHBoxLayout(viewModeContainer);
     viewModeLayout->setContentsMargins(0, 0, 0, 0);
-    viewModeLayout->setSpacing(4);
+    viewModeLayout->setSpacing(3);
 
     auto addModeButton = [this, viewModeContainer, viewModeLayout](
                              const QString& text, const QString& tooltip,
                              MarcSLM::Infrastructure::GizmoMode mode) {
         auto* button = new QPushButton(text, viewModeContainer);
-        button->setFixedSize(32, 28);
+        button->setFixedSize(30, 28);
         button->setToolTip(tooltip);
         viewModeLayout->addWidget(button);
         connect(button, &QPushButton::clicked, this, [this, mode]() {
             if (m_viewport) m_viewport->setMode(mode);
         });
     };
-    addModeButton("Q", tr("Select Mode"), MarcSLM::Infrastructure::GizmoMode::Select);
-    addModeButton("T", tr("Translate Mode"), MarcSLM::Infrastructure::GizmoMode::Translate);
-    addModeButton("R", tr("Rotate Mode"), MarcSLM::Infrastructure::GizmoMode::Rotate);
-    addModeButton("F", tr("Lay Flat Mode"), MarcSLM::Infrastructure::GizmoMode::LayFlat);
+    addModeButton("Q", tr("Select Mode (Q)"), MarcSLM::Infrastructure::GizmoMode::Select);
+    addModeButton("T", tr("Translate Mode (T)"), MarcSLM::Infrastructure::GizmoMode::Translate);
+    addModeButton("R", tr("Rotate Mode (R)"), MarcSLM::Infrastructure::GizmoMode::Rotate);
+    addModeButton("F", tr("Lay Flat Mode (F)"), MarcSLM::Infrastructure::GizmoMode::LayFlat);
 
     auto addCameraButton = [this, viewModeContainer, viewModeLayout](
                                const QString& text, const QString& tooltip,
                                MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset preset) {
         auto* button = new QPushButton(text, viewModeContainer);
-        button->setFixedSize(34, 28);
+        button->setFixedSize(38, 28);
         button->setToolTip(tooltip);
         viewModeLayout->addWidget(button);
         connect(button, &QPushButton::clicked, this, [this, preset]() {
@@ -480,8 +488,9 @@ void MainWindow::createContentArea(QWidget *centralWidget, QHBoxLayout *horizont
                     MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset::Left);
     addCameraButton("Right", tr("Right View (5)"),
                     MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset::Right);
+
     auto* fitButton = new QPushButton("Fit", viewModeContainer);
-    fitButton->setFixedSize(34, 28);
+    fitButton->setFixedSize(36, 28);
     fitButton->setToolTip(tr("Fit All (Space)"));
     viewModeLayout->addWidget(fitButton);
     connect(fitButton, &QPushButton::clicked, this, [this]() {
@@ -493,29 +502,62 @@ void MainWindow::createContentArea(QWidget *centralWidget, QHBoxLayout *horizont
 
     headerLayout->addStretch();
 
+    // Support visualization toolbar controls inside viewport header
+    btnToggleSupportsVis = new QPushButton(tr("Supports: ON"), viewportHeader);
+    btnToggleSupportsVis->setCheckable(true);
+    btnToggleSupportsVis->setChecked(true);
+    btnToggleSupportsVis->setFixedHeight(28);
+    btnToggleSupportsVis->setToolTip(tr("Show or hide all 3D support structures in the viewport"));
+    headerLayout->addWidget(btnToggleSupportsVis);
+
+    cmbSupportStyle = new QComboBox(viewportHeader);
+    cmbSupportStyle->addItem(tr("Translucent"));
+    cmbSupportStyle->addItem(tr("Solid"));
+    cmbSupportStyle->addItem(tr("Wireframe"));
+    cmbSupportStyle->setFixedHeight(28);
+    cmbSupportStyle->setToolTip(tr("3D support mesh rendering style"));
+    cmbSupportStyle->setStyleSheet(
+        "QComboBox {"
+        "  background-color: #FFFFFF;"
+        "  color: #2C3E50;"
+        "  border: 1px solid #BDC3C7;"
+        "  border-radius: 4px;"
+        "  padding: 2px 8px;"
+        "  font-size: 11px;"
+        "  min-width: 96px;"
+        "}"
+        "QComboBox:hover { border: 1px solid #3498DB; }"
+        "QComboBox QAbstractItemView {"
+        "  background-color: #FFFFFF;"
+        "  color: #2C3E50;"
+        "  border: 1px solid #BDC3C7;"
+        "  selection-background-color: #3498DB;"
+        "  selection-color: #FFFFFF;"
+        "  outline: 0;"
+        "}"
+    );
+    headerLayout->addWidget(cmbSupportStyle);
+
+    sldSupportOpacity = new QSlider(Qt::Horizontal, viewportHeader);
+    sldSupportOpacity->setRange(15, 100);
+    sldSupportOpacity->setValue(72);
+    sldSupportOpacity->setFixedWidth(72);
+    sldSupportOpacity->setToolTip(tr("Support mesh opacity (15% - 100%)"));
+    headerLayout->addWidget(sldSupportOpacity);
+
     viewportHeader->setLayout(headerLayout);
     contentLayout->addWidget(viewportHeader);
 
     // Viewport area
     QWidget *viewportContainer = new QWidget(contentArea);
-    viewportContainer->setStyleSheet(
-        "QWidget {"
-        "  background-color: #FFFFFF;"
-        "  border: none;"
-        "}"
-    );
+    viewportContainer->setStyleSheet("QWidget { background-color: #FFFFFF; border: none; }");
 
     viewerLayout = new QVBoxLayout(viewportContainer);
     viewerLayout->setContentsMargins(0, 0, 0, 0);
     viewerLayout->setSpacing(0);
 
     m_viewport = new MarcSLM::Infrastructure::BuildPlateViewport(m_scene, m_undoStack, viewportContainer);
-    m_viewport->setStyleSheet(
-        "QWidget {"
-        "  border: none;"
-        "  background-color: #FFFFFF;"
-        "}"
-    );
+    m_viewport->setStyleSheet("QWidget { border: none; background-color: #FFFFFF; }");
     m_viewport->setCommitTransformsCallback(
         [this](const auto& before, const auto& after, const QString& text) {
             if (m_undoStack) {
@@ -539,38 +581,28 @@ void MainWindow::createContentArea(QWidget *centralWidget, QHBoxLayout *horizont
     contentLayout->addWidget(viewportContainer, 1);
 
     // Status bar at bottom of viewport
-    QWidget *statusBar = new QWidget(contentArea);
-    statusBar->setStyleSheet(
-        "QWidget {"
-        "  background-color: #F5F6FA;"
-        "  border-top: 1px solid #ECF0F1;"
-        "}"
-        "QLabel {"
-        "  color: #7F8C8D;"
-        "  font-size: 11px;"
-        "}"
+    QWidget *viewportStatusBar = new QWidget(contentArea);
+    viewportStatusBar->setStyleSheet(
+        "QWidget { background-color: #F5F6FA; border-top: 1px solid #ECF0F1; }"
+        "QLabel { color: #7F8C8D; font-size: 11px; }"
     );
-    statusBar->setFixedHeight(28);
+    viewportStatusBar->setFixedHeight(28);
 
-    QHBoxLayout *statusLayout = new QHBoxLayout(statusBar);
+    QHBoxLayout *statusLayout = new QHBoxLayout(viewportStatusBar);
     statusLayout->setContentsMargins(16, 0, 16, 0);
     statusLayout->setSpacing(12);
 
-    QLabel *viewInfoLabel = new QLabel("Ready | Q Select  T Move  R Rotate  F Lay Flat  | Space Fit", statusBar);
+    QLabel *viewInfoLabel = new QLabel(
+        "Q Select  T Move  R Rotate  F Lay Flat  |  Ctrl+G Supports  |  Space Fit", viewportStatusBar);
     viewInfoLabel->setStyleSheet("QLabel { color: #7F8C8D; font-size: 11px; }");
     statusLayout->addWidget(viewInfoLabel);
-    m_sceneStatusLabel = new QLabel(m_scene->validationSummaryText(), statusBar);
+    m_sceneStatusLabel = new QLabel(m_scene->validationSummaryText(), viewportStatusBar);
     statusLayout->addWidget(m_sceneStatusLabel);
     statusLayout->addStretch();
 
-    m_coordLabel = new QLabel("X: 0.00 | Y: 0.00 | Z: 0.00", statusBar);
+    m_coordLabel = new QLabel("X: 0.00 | Y: 0.00 | Z: 0.00", viewportStatusBar);
     m_coordLabel->setStyleSheet(
-        "QLabel {"
-        "  color: #2C3E50;"
-        "  font-size: 11px;"
-        "  font-family: 'Consolas', monospace;"
-        "  padding: 0px 8px;"
-        "}"
+        "QLabel { color: #2C3E50; font-size: 11px; font-family: 'Consolas', monospace; padding: 0px 8px; }"
     );
     statusLayout->addWidget(m_coordLabel);
     connect(m_viewport, &MarcSLM::Infrastructure::BuildPlateViewport::worldCoordinateChanged,
@@ -582,10 +614,11 @@ void MainWindow::createContentArea(QWidget *centralWidget, QHBoxLayout *horizont
             });
     connect(m_scene, &MarcSLM::Scene::BuildPlateScene::validationChanged, this, [this]() {
         if (m_sceneStatusLabel) m_sceneStatusLabel->setText(m_scene->validationSummaryText());
+        updateSidebarStatistics();
     });
 
-    statusBar->setLayout(statusLayout);
-    contentLayout->addWidget(statusBar);
+    viewportStatusBar->setLayout(statusLayout);
+    contentLayout->addWidget(viewportStatusBar);
 
     contentArea->setLayout(contentLayout);
     horizontalLayout->addWidget(contentArea, 1);
@@ -595,71 +628,38 @@ void MainWindow::createRightSidebar(QWidget *centralWidget, QHBoxLayout *horizon
 {
     QWidget *rightSidebar = new QWidget(centralWidget);
     rightSidebar->setStyleSheet(
-        "QWidget {"
-        "  background-color: #F5F6FA;"
-        "  border-left: 1px solid #ECF0F1;"
-        "}"
-        "QLabel {"
-        "  color: #2C3E50;"
-        "  font-weight: 700;"
-        "  font-size: 11px;"
-        "  letter-spacing: 1px;"
-        "}"
+        "QWidget { background-color: #F5F6FA; border-left: 1px solid #ECF0F1; }"
+        "QLabel { color: #2C3E50; font-weight: 700; font-size: 11px; letter-spacing: 1px; }"
     );
-    rightSidebar->setMinimumWidth(300);
+    rightSidebar->setMinimumWidth(320);
     rightSidebar->setMaximumWidth(450);
 
     QVBoxLayout *rightSidebarLayout = new QVBoxLayout(rightSidebar);
     rightSidebarLayout->setContentsMargins(12, 12, 12, 12);
-    rightSidebarLayout->setSpacing(12);
+    rightSidebarLayout->setSpacing(10);
 
-    QLabel *transformLabel = new QLabel(tr("TRANSFORM"), rightSidebar);
+    QLabel *transformLabel = new QLabel(tr("BUILD-PLATE XYZ & ORIENTATION"), rightSidebar);
     transformLabel->setStyleSheet("QLabel { color: #2C3E50; font-size: 11px; font-weight: 700; }");
     rightSidebarLayout->addWidget(transformLabel);
     m_transformInspector = new MarcSLM::Presentation::TransformInspectorWidget(
         m_scene, m_undoStack, rightSidebar);
-    m_transformInspector->setMaximumHeight(420);
+    m_transformInspector->setMaximumHeight(440);
     rightSidebarLayout->addWidget(m_transformInspector);
-
-    // Console header with icon
-    QHBoxLayout *consoleHeaderLayout = new QHBoxLayout();
-    consoleHeaderLayout->setContentsMargins(0, 0, 0, 0);
-    consoleHeaderLayout->setSpacing(8);
-
-    QLabel *consoleIcon = new QLabel("📋", rightSidebar);
-    consoleIcon->setStyleSheet("QLabel { font-size: 14px; }");
-    consoleIcon->setFixedWidth(24);
 
     QLabel *consoleLabel = new QLabel("OPERATION LOG", rightSidebar);
     consoleLabel->setStyleSheet(
-        "QLabel {"
-        "  color: #2C3E50;"
-        "  font-weight: 700;"
-        "  font-size: 11px;"
-        "  letter-spacing: 1px;"
-        "}"
+        "QLabel { color: #2C3E50; font-weight: 700; font-size: 11px; letter-spacing: 1px; }"
     );
+    rightSidebarLayout->addWidget(consoleLabel);
 
-    consoleHeaderLayout->addWidget(consoleIcon);
-    consoleHeaderLayout->addWidget(consoleLabel);
-    consoleHeaderLayout->addStretch();
-
-    rightSidebarLayout->addLayout(consoleHeaderLayout);
-
-    // Console/Log area
     QWidget *consoleContainer = new QWidget(rightSidebar);
     consoleContainer->setStyleSheet(
-        "QWidget {"
-        "  background-color: #1E1E1E;"
-        "  border: 1px solid #ECF0F1;"
-        "  border-radius: 4px;"
-        "}"
+        "QWidget { background-color: #1E1E1E; border: 1px solid #ECF0F1; border-radius: 4px; }"
     );
     QVBoxLayout *consoleLayout = new QVBoxLayout(consoleContainer);
     consoleLayout->setContentsMargins(0, 0, 0, 0);
     consoleLayout->setSpacing(0);
 
-    // Log text edit
     textEdit = new QTextEdit(consoleContainer);
     textEdit->setReadOnly(true);
     textEdit->setStyleSheet(
@@ -672,79 +672,61 @@ void MainWindow::createRightSidebar(QWidget *centralWidget, QHBoxLayout *horizon
         "  padding: 8px;"
         "  margin: 0px;"
         "}"
-        "QScrollBar:vertical {"
-        "  width: 10px;"
-        "  background-color: #252526;"
-        "  border: none;"
-        "}"
-        "QScrollBar::handle:vertical {"
-        "  background-color: #464647;"
-        "  border-radius: 5px;"
-        "  min-height: 20px;"
-        "}"
-        "QScrollBar::handle:vertical:hover {"
-        "  background-color: #5A5A5A;"
-        "}"
-        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
-        "  height: 0px;"
-        "}"
+        "QScrollBar:vertical { width: 10px; background-color: #252526; border: none; }"
+        "QScrollBar::handle:vertical { background-color: #464647; border-radius: 5px; min-height: 20px; }"
+        "QScrollBar::handle:vertical:hover { background-color: #5A5A5A; }"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
     );
 
-    // Set welcome message
     textEdit->setText("");
-    textEdit->append("<span style='color: #4EC9B0;'>█</span> <span style='color: #9CDCFE;'>MarcSLM Console Ready</span>");
+    textEdit->append("<span style='color: #4EC9B0;'>[OK]</span> <span style='color: #9CDCFE;'>MarcSLM Console Ready</span>");
     textEdit->append("<span style='color: #858585;'>──────────────────────────────</span>");
-    textEdit->append("");
 
     consoleLayout->addWidget(textEdit);
     consoleContainer->setLayout(consoleLayout);
     rightSidebarLayout->addWidget(consoleContainer, 1);
 
-    // Command buttons section
     QLabel *actionsLabel = new QLabel("QUICK ACTIONS", rightSidebar);
     actionsLabel->setStyleSheet(
-        "QLabel {"
-        "  color: #2C3E50;"
-        "  font-weight: 700;"
-        "  font-size: 11px;"
-        "  letter-spacing: 1px;"
-        "  padding: 8px 0px;"
-        "}"
+        "QLabel { color: #2C3E50; font-weight: 700; font-size: 11px; letter-spacing: 1px; padding: 4px 0px; }"
     );
     rightSidebarLayout->addWidget(actionsLabel);
 
     QWidget *actionsContainer = new QWidget(rightSidebar);
     actionsContainer->setStyleSheet(
-        "QWidget {"
-        "  background-color: white;"
-        "  border: 1px solid #ECF0F1;"
-        "  border-radius: 4px;"
-        "}"
+        "QWidget { background-color: white; border: 1px solid #ECF0F1; border-radius: 4px; }"
     );
     QVBoxLayout *actionsLayout = new QVBoxLayout(actionsContainer);
     actionsLayout->setContentsMargins(8, 8, 8, 8);
     actionsLayout->setSpacing(6);
 
-    QPushButton *clearLogBtn = new QPushButton("Clear Log", actionsContainer);
-    clearLogBtn->setStyleSheet(
+    const QString actionBtnStyle =
         "QPushButton {"
-        "  padding: 6px 12px;"
+        "  padding: 6px 10px;"
         "  font-size: 11px;"
         "  background-color: #ECF0F1;"
         "  color: #2C3E50;"
         "  border: 1px solid #BDC3C7;"
         "  border-radius: 3px;"
         "}"
-        "QPushButton:hover {"
-        "  background-color: #D5DBDB;"
-        "}"
-        "QPushButton:pressed {"
-        "  background-color: #BDC3C7;"
-        "}"
-    );
-    connect(clearLogBtn, &QPushButton::clicked, textEdit, &QTextEdit::clear);
+        "QPushButton:hover { background-color: #D5DBDB; }"
+        "QPushButton:pressed { background-color: #BDC3C7; }";
 
+    auto *clearSupportsBtn = new QPushButton(tr("Clear All 3D Supports"), actionsContainer);
+    clearSupportsBtn->setStyleSheet(actionBtnStyle);
+    connect(clearSupportsBtn, &QPushButton::clicked, this, [this]() {
+        if (m_scene) {
+            m_scene->clearAllSupports();
+            appendLogMessage(tr("-Cleared all 3D support meshes from viewport."));
+        }
+    });
+    actionsLayout->addWidget(clearSupportsBtn);
+
+    auto *clearLogBtn = new QPushButton(tr("Clear Log"), actionsContainer);
+    clearLogBtn->setStyleSheet(actionBtnStyle);
+    connect(clearLogBtn, &QPushButton::clicked, textEdit, &QTextEdit::clear);
     actionsLayout->addWidget(clearLogBtn);
+
     actionsContainer->setLayout(actionsLayout);
     rightSidebarLayout->addWidget(actionsContainer);
 
@@ -754,7 +736,6 @@ void MainWindow::createRightSidebar(QWidget *centralWidget, QHBoxLayout *horizon
 
 void MainWindow::connectSignalsAndSlots()
 {
-    // Connect ribbon bar buttons
     if (btnMenu) {
         connect(btnMenu, &QPushButton::clicked, this, &MainWindow::onToggleSidebarClicked);
     }
@@ -762,9 +743,85 @@ void MainWindow::connectSignalsAndSlots()
     connect(btnConfigIni, &QPushButton::clicked, this, &MainWindow::onAddConfigsButtonClicked);
     connect(btnShowHatches, &QPushButton::clicked, this, &MainWindow::onShowHatchesButtonClicked);
 
-    // Connect slice button - NOW PROPERLY ACCESSIBLE
     if (btnSlice) {
         connect(btnSlice, &QPushButton::clicked, this, &MainWindow::onSliceButtonClicked);
+    }
+    if (btnGenerateSupports) {
+        connect(btnGenerateSupports, &QPushButton::clicked, this, &MainWindow::onGenerateSupportsButtonClicked);
+    }
+    if (chkAutoSupports && m_supportController) {
+        connect(chkAutoSupports, &QCheckBox::toggled,
+                m_supportController, &MarcSLM::Infrastructure::SupportPreviewController::setAutoUpdateEnabled);
+    }
+    if (cmbPlacementMode) {
+        connect(cmbPlacementMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+            m_placementMode = (index == 0) ? MARC_PLACEMENT_GUI_EXPLICIT_XYZ : MARC_PLACEMENT_AUTO_ARRANGE;
+            if (m_supportController) {
+                m_supportController->setPlacementMode(m_placementMode);
+            }
+            appendLogMessage(m_placementMode == MARC_PLACEMENT_GUI_EXPLICIT_XYZ
+                                 ? tr("-Placement mode set to GUI Explicit XYZ (authoritative user coordinates).")
+                                 : tr("-Placement mode set to DLL Auto-Arrange."));
+        });
+    }
+
+    // Viewport support visual controls
+    if (btnToggleSupportsVis && m_viewport) {
+        connect(btnToggleSupportsVis, &QPushButton::toggled, this, [this](bool checked) {
+            btnToggleSupportsVis->setText(checked ? tr("Supports: ON") : tr("Supports: OFF"));
+            if (m_viewport) {
+                m_viewport->setGlobalSupportsVisible(checked);
+            }
+        });
+    }
+    if (cmbSupportStyle && m_viewport) {
+        connect(cmbSupportStyle, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+            if (!m_viewport) return;
+            using Style = MarcSLM::Infrastructure::SupportDisplayStyle;
+            const Style st = (idx == 1) ? Style::Solid : (idx == 2) ? Style::Wireframe : Style::Translucent;
+            m_viewport->setSupportDisplayStyle(st);
+            if (sldSupportOpacity) {
+                sldSupportOpacity->setEnabled(st == Style::Translucent);
+            }
+        });
+    }
+    if (sldSupportOpacity && m_viewport) {
+        connect(sldSupportOpacity, &QSlider::valueChanged, this, [this](int val) {
+            if (m_viewport) {
+                m_viewport->setSupportOpacity(static_cast<double>(val) / 100.0);
+            }
+        });
+    }
+
+    // SupportPreviewController signals
+    if (m_supportController) {
+        connect(m_supportController, &MarcSLM::Infrastructure::SupportPreviewController::logMessage,
+                this, &MainWindow::appendLogMessage);
+        connect(m_supportController, &MarcSLM::Infrastructure::SupportPreviewController::progressChanged,
+                this, &MainWindow::updateProgressDisplay);
+        connect(m_supportController, &MarcSLM::Infrastructure::SupportPreviewController::busyChanged,
+                this, [this](bool busy) {
+                    if (btnGenerateSupports) {
+                        btnGenerateSupports->setEnabled(!busy && m_sliceThread == nullptr);
+                    }
+                    if (progressBar && !busy && m_sliceThread == nullptr) {
+                        progressBar->setVisible(false);
+                    }
+                });
+        connect(m_supportController, &MarcSLM::Infrastructure::SupportPreviewController::previewFinished,
+                this, [this](bool ok, const QString& summary) {
+                    statusBar()->showMessage(summary, 6000);
+                    if (!ok && m_sliceThread == nullptr && progressBar) {
+                        progressBar->setVisible(false);
+                    }
+                });
+    }
+
+    // Scene signals updating sidebar stats
+    if (m_scene) {
+        connect(m_scene, &MarcSLM::Scene::BuildPlateScene::partAdded, this, [this](int) { updateSidebarStatistics(); });
+        connect(m_scene, &MarcSLM::Scene::BuildPlateScene::partRemoved, this, [this](int) { updateSidebarStatistics(); });
+        connect(m_scene, &MarcSLM::Scene::BuildPlateScene::sceneCleared, this, &MainWindow::updateSidebarStatistics);
     }
 
     if (m_undoStack) {
@@ -800,6 +857,10 @@ void MainWindow::connectSignalsAndSlots()
             m_viewport->focusPart(m_scene->selectedPartIds().back());
         }
     });
+    addShortcut(QKeySequence("Ctrl+G"), tr("Generate Supports"), [this]() {
+        onGenerateSupportsButtonClicked();
+    });
+
     const std::array<std::pair<QString, MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset>, 6> cameras = {{
         {"0", MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset::Isometric},
         {"1", MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset::Top},
@@ -820,28 +881,121 @@ void MainWindow::connectSignalsAndSlots()
 
 void MainWindow::applyStylesheets()
 {
-    // Apply consistent styling to all dialogs and windows
     this->setStyleSheet(
-        "QMainWindow {"
+        "QMainWindow { background-color: #FFFFFF; }"
+        "QMessageBox, QFileDialog { background-color: #FFFFFF; }"
+        "QMessageBox QLabel, QFileDialog QLabel { color: #2C3E50; }"
+        "QPushButton { padding: 6px 12px; border-radius: 4px; font-weight: 500; }"
+        "QComboBox {"
         "  background-color: #FFFFFF;"
-        "}"
-        "QMessageBox, QFileDialog {"
-        "  background-color: #FFFFFF;"
-        "}"
-        "QMessageBox QLabel, QFileDialog QLabel {"
         "  color: #2C3E50;"
-        "}"
-        "QPushButton {"
-        "  padding: 6px 12px;"
+        "  border: 1px solid #BDC3C7;"
         "  border-radius: 4px;"
-        "  font-weight: 500;"
+        "  padding: 3px 8px;"
+        "}"
+        "QComboBox QAbstractItemView {"
+        "  background-color: #FFFFFF;"
+        "  color: #2C3E50;"
+        "  border: 1px solid #BDC3C7;"
+        "  selection-background-color: #3498DB;"
+        "  selection-color: #FFFFFF;"
+        "  outline: 0;"
+        "}"
+        "QMenu {"
+        "  background-color: #FFFFFF;"
+        "  color: #2C3E50;"
+        "  border: 1px solid #BDC3C7;"
+        "  padding: 4px 0px;"
+        "}"
+        "QMenu::item {"
+        "  background-color: transparent;"
+        "  color: #2C3E50;"
+        "  padding: 6px 20px;"
+        "}"
+        "QMenu::item:selected {"
+        "  background-color: #3498DB;"
+        "  color: #FFFFFF;"
+        "}"
+        "QMenu::item:disabled {"
+        "  color: #95A5A6;"
+        "}"
+        "QMenu::separator {"
+        "  height: 1px;"
+        "  background-color: #ECF0F1;"
+        "  margin: 4px 8px;"
         "}"
     );
 }
 
 // ============================================================================
-// Sidebar and Button Management
+// Sidebar & Status Helpers
 // ============================================================================
+
+void MainWindow::updateSidebarStatistics()
+{
+    if (m_modelCountLabel && m_scene) {
+        m_modelCountLabel->setText(
+            QString("%1 (%2 vis)").arg(m_scene->partCount()).arg(m_scene->visiblePartCount()));
+    }
+    if (m_configStatusLabel) {
+        if (m_hasLoadedConfig) {
+            const QFileInfo fi(QString::fromStdWString(buildConfigFilePath.wstring()));
+            m_configStatusLabel->setText(
+                QString("%1 (%2, %3mm)")
+                    .arg(fi.fileName())
+                    .arg(QString::fromStdString(m_buildConfigSummary.supportType))
+                    .arg(m_buildConfigSummary.layerThicknessMm, 0, 'f', 2));
+            m_configStatusLabel->setStyleSheet(
+                "QLabel { color: #27AE60; font-weight: 600; font-size: 11px; padding: 2px; }");
+        } else {
+            m_configStatusLabel->setText(tr("Not Set"));
+            m_configStatusLabel->setStyleSheet(
+                "QLabel { color: #E74C3C; font-weight: 600; font-size: 11px; padding: 2px; }");
+        }
+    }
+    if (m_dllAbiStatusLabel && m_apiService) {
+        const auto caps = m_apiService->ensureLoaded();
+        if (!caps.dllLoaded) {
+            m_dllAbiStatusLabel->setText(tr("Not Found"));
+            m_dllAbiStatusLabel->setToolTip(caps.loadError);
+            m_dllAbiStatusLabel->setStyleSheet(
+                "QLabel { color: #E74C3C; font-weight: 600; font-size: 11px; padding: 2px; }");
+        } else if (caps.hasSupportPreview && caps.hasExplicitPlacement) {
+            const unsigned int maj = (caps.abiVersion >> 16) & 0xFFFFu;
+            const unsigned int min = caps.abiVersion & 0xFFFFu;
+            m_dllAbiStatusLabel->setText(QString("ABI v%1.%2 (Native)").arg(maj).arg(min));
+            m_dllAbiStatusLabel->setToolTip(caps.dllPath);
+            m_dllAbiStatusLabel->setStyleSheet(
+                "QLabel { color: #27AE60; font-weight: 600; font-size: 11px; padding: 2px; }");
+        } else {
+            m_dllAbiStatusLabel->setText(tr("ABI v1 (Compat Fallback)"));
+            m_dllAbiStatusLabel->setToolTip(
+                tr("%1\nRebuild D:\\Slicer-Library with updated MarcAPIInterface.h for native V2 support preview & explicit XYZ.")
+                    .arg(caps.dllPath));
+            m_dllAbiStatusLabel->setStyleSheet(
+                "QLabel { color: #D35400; font-weight: 600; font-size: 11px; padding: 2px; }");
+        }
+    }
+}
+
+void MainWindow::updateProgressDisplay(const QString& message, int percent)
+{
+    if (progressBar) {
+        progressBar->setVisible(true);
+        if (percent >= 0 && percent <= 100) {
+            progressBar->setRange(0, 100);
+            progressBar->setValue(percent);
+            progressBar->setFormat(message.isEmpty() ? QString("%p%")
+                                                     : QString("%1 (%p%)").arg(message));
+        } else {
+            progressBar->setRange(0, 0); // Indeterminate
+            progressBar->setFormat(message);
+        }
+    }
+    if (!message.isEmpty()) {
+        statusBar()->showMessage(message);
+    }
+}
 
 void MainWindow::onToggleSidebarClicked()
 {
@@ -854,20 +1008,18 @@ void MainWindow::animateSidebarToggle()
         return;
     }
 
-    int startWidth = isSidebarCollapsed ? 50 : 250;
-    int endWidth = isSidebarCollapsed ? 250 : 50;
+    const int startWidth = isSidebarCollapsed ? 50 : 290;
+    const int endWidth = isSidebarCollapsed ? 290 : 50;
 
-    // Width animation
-    QPropertyAnimation *widthAnimation = new QPropertyAnimation(leftSidebar, "minimumWidth", this);
+    auto *widthAnimation = new QPropertyAnimation(leftSidebar, "minimumWidth", this);
     widthAnimation->setDuration(300);
     widthAnimation->setStartValue(startWidth);
     widthAnimation->setEndValue(endWidth);
     widthAnimation->setEasingCurve(QEasingCurve::InOutQuad);
 
-    // Opacity animation
     auto *opacityEffect = new QGraphicsOpacityEffect(leftSidebar);
     leftSidebar->setGraphicsEffect(opacityEffect);
-    QPropertyAnimation *opacityAnimation = new QPropertyAnimation(opacityEffect, "opacity", this);
+    auto *opacityAnimation = new QPropertyAnimation(opacityEffect, "opacity", this);
     opacityAnimation->setDuration(300);
     opacityAnimation->setStartValue(isSidebarCollapsed ? 0.5 : 1.0);
     opacityAnimation->setEndValue(isSidebarCollapsed ? 1.0 : 0.5);
@@ -875,15 +1027,8 @@ void MainWindow::animateSidebarToggle()
     widthAnimation->start(QAbstractAnimation::DeleteWhenStopped);
     opacityAnimation->start(QAbstractAnimation::DeleteWhenStopped);
 
-    // Toggle state
     isSidebarCollapsed = !isSidebarCollapsed;
-
-    // Update button text
-    if (isSidebarCollapsed) {
-        btnSettings->setText("⚙️");
-    } else {
-        btnSettings->setText("⚙️ Settings");
-    }
+    btnSettings->setText(isSidebarCollapsed ? QStringLiteral("Cfg") : QStringLiteral("Settings"));
 }
 
 void MainWindow::activateButton(QPushButton *button)
@@ -891,16 +1036,12 @@ void MainWindow::activateButton(QPushButton *button)
     if (!button) {
         return;
     }
-
-    // Deactivate previous button
     if (currentActiveButton) {
         currentActiveButton->setStyleSheet(
             "text-align: left; padding: 10px; font-size: 14px; "
             "background-color: transparent; color: white; border: none;"
         );
     }
-
-    // Activate current button
     button->setStyleSheet(
         "text-align: left; padding: 10px; font-size: 14px; "
         "background-color: #4C566A; color: white; border: none;"
@@ -922,40 +1063,89 @@ void MainWindow::onShowHatchesButtonClicked()
     onLayerViewerRequested();
 }
 
+void MainWindow::onGenerateSupportsButtonClicked()
+{
+    if (!m_supportController || !m_sliceThread.isNull()) {
+        return;
+    }
+    const int targetPart = (m_scene && m_scene->selectedPartIds().size() == 1)
+                               ? m_scene->selectedPartIds().front()
+                               : -1;
+    m_supportController->requestSupportPreview(targetPart, true);
+}
+
 void MainWindow::onSliceButtonClicked()
 {
-    if (!btnSlice) {
+    if (!btnSlice || (m_sliceThread && m_sliceThread->isRunning())) {
         return;
     }
 
-    if (m_sliceThread && m_sliceThread->isRunning()) {
-        return;
+    // Cancel any in-flight support preview cleanly so slicing owns the DLL immediately
+    if (m_supportController) {
+        m_supportController->cancelAndWait();
     }
+
     if (textEdit) {
         textEdit->clear();
         textEdit->append("-Preparing models for slicing...");
     }
-    if (!m_sliceStagingDir) {
-        m_sliceStagingDir = std::make_unique<QTemporaryDir>(
-            QDir::tempPath() + QStringLiteral("/mslm-XXXXXX"));
-    }
+
+    m_sliceStagingDir = std::make_unique<QTemporaryDir>(
+        QDir::tempPath() + QStringLiteral("/mslm-slice-XXXXXX"));
     if (!m_sliceStagingDir->isValid()) {
         appendLogMessage(tr("Unable to create a temporary directory for slicing."));
         m_sliceStagingDir.reset();
         return;
     }
-    if (!prepareModelsForDLL()) {
+
+    MarcSLM::Infrastructure::MarcJobRequest request;
+    if (!buildSliceJobRequest(request)) {
         m_sliceStagingDir.reset();
         return;
     }
 
-    btnSlice->setEnabled(false);
-    if (progressBar) {
-        progressBar->setVisible(true);
-    }
+    logSliceJobPlacementSummary(request);
 
-    QThread *workerThread = QThread::create([this]() {
-        this->performSliceViaDLL();
+    btnSlice->setEnabled(false);
+    if (btnGenerateSupports) {
+        btnGenerateSupports->setEnabled(false);
+    }
+    updateProgressDisplay(tr("Slicing models..."), -1);
+
+    const std::vector<MarcSLM::Infrastructure::MarcJobModelSpec> requestModelsCopy = request.models;
+    MarcSLM::Infrastructure::MarcApiService* api = m_apiService.get();
+    QPointer<MainWindow> self(this);
+
+    QThread *workerThread = QThread::create([self, api, req = std::move(request), requestModelsCopy]() {
+        auto onProg = [self](const QString& msg, int pct) {
+            if (!self) return;
+            QMetaObject::invokeMethod(self.data(), [self, msg, pct]() {
+                if (self) self->updateProgressDisplay(msg, pct);
+            }, Qt::QueuedConnection);
+        };
+        auto onLog = [self](const QString& line) {
+            if (!self) return;
+            QMetaObject::invokeMethod(self.data(), [self, line]() {
+                if (self) self->appendLogMessage(line);
+            }, Qt::QueuedConnection);
+        };
+
+        MarcSLM::Infrastructure::MarcJobOutcome outcome = api->runSliceJob(req, onProg, onLog);
+
+        if (!self) return;
+        QMetaObject::invokeMethod(self.data(), [self, outcome = std::move(outcome), requestModelsCopy]() {
+            if (!self) return;
+            if (!outcome.supportOutputs.empty() && self->m_supportController) {
+                self->m_supportController->applySupportOutputs(outcome.supportOutputs, requestModelsCopy);
+            }
+            if (outcome.succeeded) {
+                self->statusBar()->showMessage(tr("Slicing and export completed."), 8000);
+            } else if (outcome.cancelled) {
+                self->statusBar()->showMessage(tr("Slicing cancelled."), 5000);
+            } else {
+                self->statusBar()->showMessage(tr("Slicing failed: %1").arg(outcome.errorMessage), 8000);
+            }
+        }, Qt::QueuedConnection);
     });
     m_sliceThread = workerThread;
 
@@ -963,18 +1153,19 @@ void MainWindow::onSliceButtonClicked()
         if (btnSlice) {
             btnSlice->setEnabled(true);
         }
+        if (btnGenerateSupports) {
+            btnGenerateSupports->setEnabled(m_supportController ? !m_supportController->isBusy() : true);
+        }
         if (progressBar) {
             progressBar->setVisible(false);
         }
-        m_internalGuiDataArray.clear();
         m_sliceStagingDir.reset();
         if (m_sliceThread == workerThread) {
-            m_sliceThread = nullptr;
+            m_sliceThread.clear();
         }
         workerThread->deleteLater();
     });
 
-    // Start the worker thread
     workerThread->start();
 }
 
@@ -992,7 +1183,7 @@ void MainWindow::onSettingsButtonClicked()
 
 void MainWindow::onLoadSTLModelsRequested()
 {
-    QStringList fileNames = QFileDialog::getOpenFileNames(
+    const QStringList fileNames = QFileDialog::getOpenFileNames(
         this,
         tr("Open STL Models"),
         "",
@@ -1005,22 +1196,19 @@ void MainWindow::onLoadSTLModelsRequested()
     }
 
     for (const QString &fileName : fileNames) {
-        QFileInfo fileInfo(fileName);
-        appendLogMessage("-Selected STL Model: " + fileInfo.fileName());
-
+        appendLogMessage("-Selected STL Model: " + QFileInfo(fileName).fileName());
     }
-
     appendLogMessage("-Number of STL Models: " + QString::number(fileNames.size()));
     importModelFiles(fileNames);
 }
 
 void MainWindow::onLoadBuildConfigurationRequested()
 {
-    QString fileName = QFileDialog::getOpenFileName(
+    const QString fileName = QFileDialog::getOpenFileName(
         this,
         tr("Select Build Config JSON"),
         "",
-        tr("JSON Files (*.json);;All Files (*)")
+        tr("JSON / JSONC Files (*.json);;All Files (*)")
     );
 
     if (fileName.isEmpty()) {
@@ -1028,15 +1216,36 @@ void MainWindow::onLoadBuildConfigurationRequested()
         return;
     }
 
-    QFileInfo fileInfo(fileName);
-    appendLogMessage("-Selected Config File: " + fileInfo.fileName());
-    buildConfigFilePath = std::filesystem::path(fileName.toStdString());
-    buildStylesFilePath = std::filesystem::path(fileName.toStdString());  // Mask styles path
+    MarcSLM::Config::BuildConfigSummary summary;
+    QString parseErr;
+    if (!MarcSLM::Infrastructure::JsoncConfigReader::readBuildConfig(fileName, summary, parseErr)) {
+        QMessageBox::warning(this, tr("Invalid Configuration JSON"), parseErr);
+        appendLogMessage(QString("-Config JSON error: %1").arg(parseErr));
+        return;
+    }
+
+    const QFileInfo fileInfo(fileName);
+    buildConfigFilePath = std::filesystem::path(fileName.toStdWString());
+    buildStylesFilePath = buildConfigFilePath;
+    m_buildConfigSummary = summary;
+    m_hasLoadedConfig = true;
+
+    if (m_supportController) {
+        m_supportController->setConfiguration(fileName, fileName, summary);
+    }
+
+    updateSidebarStatistics();
+    appendLogMessage(
+        tr("-Loaded Config '%1': layer=%2 mm, 3D supports=%3 (%4)")
+            .arg(fileInfo.fileName())
+            .arg(summary.layerThicknessMm, 0, 'f', 3)
+            .arg(summary.support3dMeshEnabled ? "ON" : "OFF")
+            .arg(QString::fromStdString(summary.supportType)));
 }
 
 void MainWindow::onLoadBuildStyleRequested()
 {
-    QString fileName = QFileDialog::getOpenFileName(
+    const QString fileName = QFileDialog::getOpenFileName(
         this,
         tr("Select Build Style JSON"),
         "",
@@ -1048,14 +1257,13 @@ void MainWindow::onLoadBuildStyleRequested()
         return;
     }
 
-    QFileInfo fileInfo(fileName);
-    appendLogMessage("-Selected Config File: " + fileInfo.fileName());
-    buildStylesFilePath = std::filesystem::path(fileName.toStdString());
+    appendLogMessage("-Selected Styles File: " + QFileInfo(fileName).fileName());
+    buildStylesFilePath = std::filesystem::path(fileName.toStdWString());
 }
 
 void MainWindow::onLayerViewerRequested()
 {
-    LayerViewer *viewer = new LayerViewer(this);
+    auto *viewer = new LayerViewer(this);
     viewer->setAttribute(Qt::WA_DeleteOnClose);
     viewer->setWindowFlag(Qt::Window);
     viewer->show();
@@ -1081,76 +1289,61 @@ void MainWindow::loadSvgIntoScene(const QString &filePath)
     scene->addItem(item);
 }
 
-void MainWindow::onLayerSliderValueChanged(int layerNumber)
+void MainWindow::onLayerSliderValueChanged(int /*layerNumber*/)
 {
-    // This slot is connected to a slider in the layer viewer
-    // Implementation in displayLayerViewerWindow
 }
 
-void MainWindow::loadLayerIntoScene(QGraphicsScene *scene, int layerNumber)
+void MainWindow::loadLayerIntoScene(QGraphicsScene *targetScene, int layerNumber)
 {
-    if (!scene) {
+    if (!targetScene) {
         return;
     }
 
-    // Remove old item
-    if (svgItem) {
-        scene->removeItem(svgItem);
-        delete svgItem;
-        svgItem = nullptr;
-    }
+    targetScene->clear();
 
-    // Construct file path
-    QString filePath = QString(":/images/Layer%1.svg").arg(layerNumber);
-
-    // Verify file exists
-    QFileInfo fileInfo(filePath);
-    if (!fileInfo.exists()) {
+    const QString filePath = QString(":/images/Layer%1.svg").arg(layerNumber);
+    if (!QFileInfo::exists(filePath)) {
         QMessageBox::warning(this, "File Not Found", "The selected layer file does not exist.");
         return;
     }
 
-    // Load SVG item
-    svgItem = new QGraphicsSvgItem(filePath);
-    svgItem->setFlags(QGraphicsItem::ItemClipsToShape);
-    svgItem->setCacheMode(QGraphicsItem::NoCache);
-    svgItem->setZValue(0);
+    auto *item = new QGraphicsSvgItem(filePath);
+    item->setFlags(QGraphicsItem::ItemClipsToShape);
+    item->setCacheMode(QGraphicsItem::NoCache);
+    item->setZValue(0);
 
-    scene->addItem(svgItem);
-    scene->setSceneRect(svgItem->boundingRect());
+    targetScene->addItem(item);
+    targetScene->setSceneRect(item->boundingRect());
 }
 
 void MainWindow::displayLayerViewerWindow()
 {
-    QWidget *layerWindow = new QWidget(this);
+    auto *layerWindow = new QWidget(this);
     layerWindow->setAttribute(Qt::WA_DeleteOnClose);
     layerWindow->setWindowTitle("SVG Layer Viewer");
     layerWindow->resize(800, 600);
 
-    QVBoxLayout *mainLayout = new QVBoxLayout(layerWindow);
-
-    // Create graphics view and scene
-    QGraphicsScene *layerScene = new QGraphicsScene(layerWindow);
-    QGraphicsView *view = new QGraphicsView(layerScene, layerWindow);
+    auto *mainLayout = new QVBoxLayout(layerWindow);
+    auto *layerScene = new QGraphicsScene(layerWindow);
+    auto *view = new QGraphicsView(layerScene, layerWindow);
     mainLayout->addWidget(view);
 
-    // Create slider for layer selection
     layerSlider = new QSlider(Qt::Horizontal, layerWindow);
     layerSlider->setRange(1, 500);
     layerSlider->setValue(1);
     mainLayout->addWidget(layerSlider);
 
-    // Connect slider to layer loading
     connect(layerSlider, &QSlider::valueChanged, this, [this, layerScene](int value) {
         loadLayerIntoScene(layerScene, value);
     });
 
-    // Load initial layer
     loadLayerIntoScene(layerScene, layerSlider->value());
-
-    // Show window
     layerWindow->show();
 }
+
+// ============================================================================
+// Model Import & DLL Slice Job Construction
+// ============================================================================
 
 void MainWindow::importModelFiles(const QStringList& paths)
 {
@@ -1172,9 +1365,106 @@ void MainWindow::importModelFiles(const QStringList& paths)
         ++imported;
     }
     m_undoStack->endMacro();
-    if (imported > 0) {
+    if (imported > 0 && m_viewport) {
         m_viewport->fitAll();
     }
+    updateSidebarStatistics();
+}
+
+bool MainWindow::buildSliceJobRequest(MarcSLM::Infrastructure::MarcJobRequest& outRequest)
+{
+    if (buildConfigFilePath.empty() || !std::filesystem::exists(buildConfigFilePath)) {
+        QMessageBox::warning(this, tr("Invalid Config File"),
+                             tr("Please select a valid build configuration JSON file ('Add Config JSON')."));
+        return false;
+    }
+    if (buildStylesFilePath.empty() || !std::filesystem::exists(buildStylesFilePath)) {
+        buildStylesFilePath = buildConfigFilePath;
+    }
+    if (!m_scene || !m_sliceStagingDir || !m_sliceStagingDir->isValid() || !m_apiService) {
+        appendLogMessage(tr("-Scene or temporary staging directory is unavailable."));
+        return false;
+    }
+
+    if (m_scene->warningPartCount() > 0) {
+        const auto choice = QMessageBox::question(
+            this,
+            tr("Build Volume Warning"),
+            tr("%1.\n\nDo you still want to proceed with slicing?")
+                .arg(m_scene->validationSummaryText()),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+        if (choice != QMessageBox::Yes) {
+            return false;
+        }
+    }
+
+    const auto caps = m_apiService->ensureLoaded();
+    if (!caps.dllLoaded) {
+        QMessageBox::critical(this, tr("Slicer DLL Unavailable"), caps.loadError);
+        appendLogMessage(QString("-%1").arg(caps.loadError));
+        return false;
+    }
+
+    const QString buildCfgQStr = QString::fromStdWString(buildConfigFilePath.wstring());
+    const QString stylesCfgQStr = QString::fromStdWString(buildStylesFilePath.wstring());
+    const bool requireShortPathsForV1 = !caps.hasV2Models;
+
+    QString snapshotError;
+    std::vector<MarcSLM::Infrastructure::MarcJobModelSpec> models =
+        m_scene->createMarcJobSnapshot(
+            buildCfgQStr,
+            stylesCfgQStr,
+            m_sliceStagingDir->path(),
+            requireShortPathsForV1,
+            snapshotError);
+
+    if (models.empty()) {
+        const QString message = snapshotError.isEmpty()
+                                    ? tr("No visible models are available to slice.")
+                                    : snapshotError;
+        QMessageBox::warning(this, tr("Model Preparation Failed"), message);
+        return false;
+    }
+
+    outRequest = MarcSLM::Infrastructure::MarcJobRequest{};
+    outRequest.bedWidthMm = static_cast<float>(m_scene->plateRadius() * 2.0);
+    outRequest.bedDepthMm = static_cast<float>(m_scene->plateRadius() * 2.0);
+    outRequest.spacingMm = static_cast<float>(m_buildConfigSummary.duplicateDistanceMm);
+    outRequest.placementMode = m_placementMode;
+    outRequest.configJsonPath = models.front().buildConfigPath;
+    outRequest.stylesJsonPath = models.front().stylesConfigPath;
+    outRequest.configSummary = m_buildConfigSummary;
+    outRequest.models = std::move(models);
+    return true;
+}
+
+void MainWindow::logSliceJobPlacementSummary(const MarcSLM::Infrastructure::MarcJobRequest& request)
+{
+    appendLogMessage(tr("-Prepared %1 visible model(s) on %2 x %3 mm plate (%4):")
+                         .arg(request.models.size())
+                         .arg(request.bedWidthMm, 0, 'f', 1)
+                         .arg(request.bedDepthMm, 0, 'f', 1)
+                         .arg(request.placementMode == MARC_PLACEMENT_GUI_EXPLICIT_XYZ
+                                  ? "GUI Explicit XYZ"
+                                  : "DLL Auto-Arrange"));
+
+    qDebug() << "======== MarcJobRequest Models ========";
+    for (const auto& m : request.models) {
+        const auto& p = m.explicitPlacement;
+        const QString line = QString("  [ID #%1 '%2'] XYZ=(%3, %4, %5) mm | RPY=(%6, %7, %8) deg")
+                                 .arg(m.partId)
+                                 .arg(m.partName)
+                                 .arg(p.xpos, 0, 'f', 2)
+                                 .arg(p.ypos, 0, 'f', 2)
+                                 .arg(p.zpos, 0, 'f', 2)
+                                 .arg(MarcSLM::Scene::TransformMath::radToDeg(p.rollRad), 0, 'f', 1)
+                                 .arg(MarcSLM::Scene::TransformMath::radToDeg(p.pitchRad), 0, 'f', 1)
+                                 .arg(MarcSLM::Scene::TransformMath::radToDeg(p.yawRad), 0, 'f', 1);
+        appendLogMessage(line);
+        qDebug().noquote() << line << "STL:" << m.effectiveStlPath;
+    }
+    qDebug() << "=======================================";
 }
 
 void MainWindow::appendLogMessage(const QString &message)
@@ -1186,304 +1476,4 @@ void MainWindow::appendLogMessage(const QString &message)
 
 void MainWindow::orientationOptimization()
 {
-    // TODO: Implement orientation optimization
-    // This is a placeholder for future orientation optimization logic
-}
-
-// ============================================================================
-// Slicing Operations via DLL
-// ============================================================================
-
-void MainWindow::performSliceViaDLL()
-{
-    // Log start
-    QMetaObject::invokeMethod(this, [this]() {
-        if (textEdit) {
-            textEdit->append("-Starting slicing operation...");
-        }
-    }, Qt::QueuedConnection);
-
-    if (m_guiDataArrayForDll.count == 0 || m_guiDataArrayForDll.models == nullptr) {
-        QMetaObject::invokeMethod(this, [this]() {
-            if (textEdit) {
-                textEdit->append("-No models to slice");
-            }
-        }, Qt::QueuedConnection);
-        cleanupGuiDataStructures();
-        return;
-    }
-
-    // Create MARC API handle
-    MarcHandle handle = create_marc_api(200.0f, 200.0f, 5.0f);
-    if (!handle) {
-        QMetaObject::invokeMethod(this, [this]() {
-            if (textEdit) {
-                textEdit->append("-Failed to create MARC API handle.");
-            }
-            QMessageBox::critical(this, "API Initialization Failed",
-                                  "Failed to initialize the MARC API. Please check your installation.");
-        }, Qt::QueuedConnection);
-        cleanupGuiDataStructures();
-        return;
-    }
-
-    try {
-        executeSlicingOperation(handle);
-    }
-    catch (const std::exception &e) {
-        QMetaObject::invokeMethod(this, [this, e]() {
-            if (textEdit) {
-                textEdit->append(QString("-Exception occurred: %1").arg(e.what()));
-            }
-        }, Qt::QueuedConnection);
-    }
-    catch (...) {
-        QMetaObject::invokeMethod(this, [this]() {
-            if (textEdit) {
-                textEdit->append("-Unknown error occurred during slicing operation.");
-            }
-        }, Qt::QueuedConnection);
-    }
-
-    // Cleanup
-    destroy_marc_api(handle);
-    cleanupGuiDataStructures();
-}
-
-void MainWindow::executeSlicingOperation(MarcHandle handle)
-{
-    // Step 1: Send models to API
-    MarcErrorCode err = set_models(handle, m_guiDataArrayForDll);
-    QMetaObject::invokeMethod(this, [this, err]() {
-        if (textEdit) {
-            textEdit->append(err == MARC_S_OK ? "-Models loading succeeded" : "-Models loading failed");
-        }
-    }, Qt::QueuedConnection);
-
-    if (err != MARC_S_OK) {
-        return;
-    }
-
-    // Step 2: Load configuration JSON
-    const std::string stylesPath = m_internalGuiDataArray.empty()
-                                       ? std::string()
-                                       : m_internalGuiDataArray.front().stylesconfig;
-    if (!stylesPath.empty()) {
-        err = set_config_json(handle, stylesPath.c_str());
-        QMetaObject::invokeMethod(this, [this, err]() {
-            if (textEdit) {
-                textEdit->append(err == MARC_S_OK ? "-Config JSON loading succeeded" 
-                                                   : "-Config JSON loading failed");
-            }
-        }, Qt::QueuedConnection);
-
-        if (err != MARC_S_OK) {
-            return;
-        }
-    }
-
-    // Step 3: Update model
-    err = update_model(handle);
-    QMetaObject::invokeMethod(this, [this, err]() {
-        if (textEdit) {
-            textEdit->append(err == MARC_S_OK ? "-Model updating succeeded" : "-Model updating failed");
-        }
-    }, Qt::QueuedConnection);
-
-    if (err != MARC_S_OK) {
-        return;
-    }
-
-    // Step 4: Export SLM file
-    err = export_slm_file(handle);
-    QMetaObject::invokeMethod(this, [this, err]() {
-        if (textEdit) {
-            if (err == MARC_S_OK) {
-                textEdit->append("-Model sliced and exported successfully");
-                textEdit->append("-Operation completed.");
-            } else {
-                textEdit->append("-Model slicing failed.");
-            }
-        }
-    }, Qt::QueuedConnection);
-
-}
-
-// ============================================================================
-// Model Preparation and DLL Data Conversion
-// ============================================================================
-
-bool MainWindow::prepareModelsForDLL()
-{
-    if (buildConfigFilePath.empty() || !std::filesystem::exists(buildConfigFilePath)) {
-        QMessageBox::warning(this, tr("Invalid Config File"),
-                             tr("Please select a valid build configuration JSON file."));
-        return false;
-    }
-    if (buildStylesFilePath.empty() || !std::filesystem::exists(buildStylesFilePath)) {
-        QMessageBox::warning(this, tr("Invalid Styles File"),
-                             tr("Please select a valid build styles JSON file."));
-        return false;
-    }
-    if (!m_scene || !m_sliceStagingDir || !m_sliceStagingDir->isValid()) {
-        appendLogMessage(tr("Scene or temporary staging directory is unavailable."));
-        return false;
-    }
-
-    cleanupGuiDataStructures();
-    m_internalGuiDataArray.clear();
-    QString snapshotError;
-    m_internalGuiDataArray = m_scene->createDllSnapshot(
-        QString::fromStdWString(buildConfigFilePath.wstring()),
-        QString::fromStdWString(buildStylesFilePath.wstring()),
-        m_sliceStagingDir->path(),
-        snapshotError);
-    if (m_internalGuiDataArray.empty()) {
-        const QString message = snapshotError.isEmpty()
-                                    ? tr("No visible models are available to process.")
-                                    : snapshotError;
-        QMessageBox::warning(this, tr("Model Preparation Failed"), message);
-        return false;
-    }
-
-    printInternalModelArrayDebugInfo();
-    try {
-        m_guiDataArrayForDll = toDllFromDll::toDll(m_internalGuiDataArray);
-        if (!m_guiDataArrayForDll.models || m_guiDataArrayForDll.count == 0) {
-            appendLogMessage(tr("Failed to allocate the model data array for the slicing API."));
-            return false;
-        }
-
-        for (size_t i = 0; i < m_guiDataArrayForDll.count; i++) {
-            const GuiData &model = m_guiDataArrayForDll.models[i];
-            if (model.path[0] == '\0') {
-                appendLogMessage(tr("Model %1 has an empty path.").arg(i + 1));
-                cleanupGuiDataStructures();
-                return false;
-            }
-            if (!std::filesystem::exists(std::filesystem::path(model.path))) {
-                appendLogMessage(tr("Model file does not exist: %1")
-                                     .arg(QString::fromLocal8Bit(model.path)));
-                cleanupGuiDataStructures();
-                return false;
-            }
-        }
-
-        appendLogMessage(tr("Prepared %1 visible model(s) for slicing.")
-                             .arg(m_guiDataArrayForDll.count));
-        appendLogMessage(tr("XY placement and support Z-lift remain viewport-only until the DLL consumes position fields."));
-        printGuiDataArrayDebugInfo();
-        return true;
-    }
-    catch (const std::exception &e) {
-        cleanupGuiDataStructures();
-        appendLogMessage(tr("Exception occurred during model preparation: %1").arg(e.what()));
-        return false;
-    }
-    catch (...) {
-        cleanupGuiDataStructures();
-        appendLogMessage(tr("Unknown error occurred during model preparation."));
-        return false;
-    }
-}
-
-void MainWindow::cleanupGuiDataStructures()
-{
-    if (m_guiDataArrayForDll.models != nullptr) {
-        QMetaObject::invokeMethod(this, [this]() {
-            if (textEdit) textEdit->append("-Freed slicing model array.");
-        }, Qt::QueuedConnection);
-
-        free(m_guiDataArrayForDll.models);
-        m_guiDataArrayForDll.models = nullptr;
-        m_guiDataArrayForDll.count = 0;
-    }
-    else {
-        m_guiDataArrayForDll.models = nullptr;
-        m_guiDataArrayForDll.count = 0;
-    }
-}
-
-// ============================================================================
-// Debug and Logging
-// ============================================================================
-
-void MainWindow::printGuiDataArrayDebugInfo()
-{
-    qDebug() << "-------- GUI Data Array Contents --------";
-
-    if (!m_guiDataArrayForDll.models || m_guiDataArrayForDll.count == 0) {
-        qDebug() << "-No models in data array";
-        qDebug() << "------------------------------------";
-        return;
-    }
-
-    qDebug() << "-Total models:" << m_guiDataArrayForDll.count;
-
-    for (size_t i = 0; i < m_guiDataArrayForDll.count; i++) {
-        const GuiData &model = m_guiDataArrayForDll.models[i];
-
-        qDebug() << "\n-Model #" << (i + 1) << "(" << model.number << "):";
-        qDebug() << "  Path:" << model.path;
-        qDebug().nospace() << "  Position: X=" << qSetRealNumberPrecision(2) << model.xpos
-                           << ", Y=" << model.ypos
-                           << ", Z=" << model.zpos;
-        qDebug().nospace() << "  Rotation (rad): Roll=" << qSetRealNumberPrecision(4) << model.roll
-                           << ", Pitch=" << model.pitch
-                           << ", Yaw=" << model.yaw;
-
-        if (model.buildconfig[0] != '\0') {
-            qDebug() << "  Build config:" << model.buildconfig;
-        } else {
-            qDebug() << "  Build config: <none>";
-        }
-
-        if (model.stylesconfig[0] != '\0') {
-            qDebug() << "  Styles config:" << model.stylesconfig;
-        } else {
-            qDebug() << "  Styles config: <none>";
-        }
-    }
-
-    qDebug() << "\n------------------------------------";
-}
-
-void MainWindow::printInternalModelArrayDebugInfo()
-{
-    qDebug() << "-------- Internal Model Array Debug Output --------";
-
-    if (m_internalGuiDataArray.empty()) {
-        qDebug() << "No models in internal array";
-        qDebug() << "------------------------------------";
-        return;
-    }
-
-    qDebug() << "Total internal models:" << m_internalGuiDataArray.size();
-
-    for (size_t i = 0; i < m_internalGuiDataArray.size(); i++) {
-        const InternalGuiModel &model = m_internalGuiDataArray[i];
-
-        qDebug() << "\nInternal Model #" << (i + 1) << "(" << model.model_number << "):";
-        qDebug() << "  Path:" << QString::fromStdString(model.path);
-        qDebug().nospace() << "  Position: X=" << qSetRealNumberPrecision(2) << model.xpos
-                           << ", Y=" << model.ypos
-                           << ", Z=" << model.zpos;
-        qDebug().nospace() << "  Rotation (rad): Roll=" << qSetRealNumberPrecision(4) << model.roll
-                           << ", Pitch=" << model.pitch
-                           << ", Yaw=" << model.yaw;
-
-        if (!model.buildconfig.empty()) {
-            qDebug() << "  Build config:" << QString::fromStdString(model.buildconfig);
-        } else {
-            qDebug() << "  Build config: <none>";
-        }
-
-        if (!model.stylesconfig.empty()) {
-            qDebug() << "  Styles config:" << QString::fromStdString(model.stylesconfig);
-        } else {
-            qDebug() << "  Styles config: <none>";
-        }
-    }
-
-    qDebug() << "------------------------------------";
 }

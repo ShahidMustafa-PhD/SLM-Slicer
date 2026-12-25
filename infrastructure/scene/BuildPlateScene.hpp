@@ -2,6 +2,7 @@
 #define MARCSLM_INFRASTRUCTURE_SCENE_BUILDPLATESCENE_HPP
 
 #include "ScenePart.hpp"
+#include "../MarcApiService.hpp"
 #include "../../core/scene/TransformMath.hpp"
 #include "../../marc_qtsrc/slmcommons.h"
 
@@ -20,7 +21,8 @@ namespace Scene {
 
 /**
  * @brief Single Source of Truth for all build-plate parts, selection, transforms,
- *        DMLS Z-lift drop calculations, bounds/collision validation, and DLL serialization.
+ *        DMLS Z-lift elevation, bounds/collision validation, 3D support preview meshes,
+ *        and thread-safe DLL job serialization.
  */
 class BuildPlateScene : public QObject {
     Q_OBJECT
@@ -51,6 +53,7 @@ public:
     const ScenePart* part(PartId id) const;
     std::vector<const ScenePart*> allPartsOrdered() const;
     int partCount() const noexcept { return static_cast<int>(m_partOrder.size()); }
+    int visiblePartCount() const noexcept;
     bool isEmpty() const noexcept { return m_partOrder.empty(); }
     PartSnapshot snapshotPart(PartId id) const;
     PartId allocateNextId() noexcept { return m_nextId++; }
@@ -73,8 +76,30 @@ public:
     bool setPartsTransforms(const std::vector<std::pair<PartId, PartTransform>>& updates);
     bool setPartVisible(PartId id, bool visible);
 
+    // 3D Support structure state mutations (GUI thread only)
+    bool setPartSupportGenerating(PartId id);
+    void setAllVisibleSupportsGenerating();
+    bool applyPartSupportOutput(const Infrastructure::MarcSupportMeshOutput& output);
+    bool setPartSupportError(PartId id, const QString& errorMessage);
+    bool attachManualSupportMesh(PartId id,
+                                 vtkSmartPointer<vtkPolyData> mesh,
+                                 const Aabb3& bounds,
+                                 const QString& stlPath,
+                                 MarcCoordinateFrame frame = MARC_COORD_BUILD_PLATE_WORLD);
+    bool setPartSupportsVisible(PartId id, bool visible);
+    bool clearPartSupports(PartId id);
+    void clearAllSupports();
+
     // DMLS placement helpers (compute target PartTransform without mutating, so Undo commands can wrap them)
     PartTransform computeDroppedToPlateTransform(PartId id, const PartTransform& candidate) const;
+    PartTransform computeClampedAbovePlateTransform(PartId id,
+                                                    const PartTransform& candidate,
+                                                    bool syncZLiftFromMinZ = true) const;
+    PartTransform computeWorldPositionTransform(PartId id,
+                                                const PartTransform& base,
+                                                double targetWorldCenterX,
+                                                double targetWorldCenterY,
+                                                double targetWorldMinZ) const;
     PartTransform computeCenteredOnPlateTransform(PartId id, const PartTransform& candidate) const;
     PartTransform computeLayFlatTransform(PartId id, const Vec3& pickedWorldNormal) const;
     Vec3 computeNonOverlappingSpawnTranslation(const Aabb3& rawBounds, double zLift) const;
@@ -88,10 +113,20 @@ public:
     QString validationSummaryText() const;
 
     /**
-     * @brief Creates a thread-safe value snapshot for libmarcapi.dll on the GUI thread.
+     * @brief Creates a thread-safe V2/V1 job snapshot for MarcApiService on the GUI thread.
      *
-     * Automatically stages short-path binary STL copies in `<stagingDir>` whenever a visible
-     * part comes from `.obj` or has a path >= 99 characters (protecting GuiData::path[100]).
+     * Stages binary STLs in `stagingDir` only when required (e.g., V1 <=99-char path limit
+     * when `requireShortPathsForV1` is true, or baked uniform scale when V2 scale is unavailable).
+     */
+    std::vector<Infrastructure::MarcJobModelSpec> createMarcJobSnapshot(
+        const QString& buildConfigPath,
+        const QString& stylesConfigPath,
+        const QString& stagingDir,
+        bool requireShortPathsForV1,
+        QString& outError) const;
+
+    /**
+     * @brief Legacy V1 helper preserved for backward compatibility.
      */
     std::vector<InternalGuiModel> createDllSnapshot(const QString& buildConfigPath,
                                                     const QString& stylesConfigPath,
@@ -104,6 +139,7 @@ signals:
     void sceneCleared();
     void partTransformChanged(int partId);
     void partVisibilityChanged(int partId, bool visible);
+    void partSupportChanged(int partId);
     void selectionChanged(const QList<int>& selectedIds);
     void validationChanged();
     void buildVolumeChanged(double radiusMm, double heightMm);
@@ -127,4 +163,3 @@ private:
 } // namespace MarcSLM
 
 #endif // MARCSLM_INFRASTRUCTURE_SCENE_BUILDPLATESCENE_HPP
-

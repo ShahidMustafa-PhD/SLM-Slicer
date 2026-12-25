@@ -1,7 +1,31 @@
-﻿cmake_minimum_required(VERSION 3.28)
+cmake_minimum_required(VERSION 3.28)
 project(MarcSLM VERSION 1.0 LANGUAGES CXX)
 
 include(CTest)
+
+# Fast inner loop: build only the dependency-free core library and its unit tests
+# (no Qt / VTK required).  Use preset "core-tests".
+option(MARC_CORE_ONLY "Build only MarcCore and unit tests" OFF)
+if(MARC_CORE_ONLY)
+  set(CMAKE_CXX_STANDARD 17)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
+  add_subdirectory(core)
+  if(BUILD_TESTING)
+    add_executable(TransformMathTests tests/TransformMathTests.cpp)
+    target_link_libraries(TransformMathTests PRIVATE MarcCore)
+    add_test(NAME TransformMathParity COMMAND TransformMathTests)
+  endif()
+  return()
+endif()
+
+# Compiler cache (optional): speeds up rebuilds when ccache is installed
+find_program(CCACHE_PROGRAM ccache)
+if(CCACHE_PROGRAM)
+  set(CMAKE_CXX_COMPILER_LAUNCHER "${CCACHE_PROGRAM}")
+  message(STATUS "ccache enabled: ${CCACHE_PROGRAM}")
+endif()
+
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # C++17 Standard
 set(CMAKE_CXX_STANDARD 17)
@@ -20,7 +44,7 @@ if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
 endif()
 message(STATUS "Install prefix: ${CMAKE_INSTALL_PREFIX}")
 
-set(CMAKE_VERBOSE_MAKEFILE ON)
+set(CMAKE_VERBOSE_MAKEFILE OFF)
 
 # ========================================
 # QT CONFIGURATION
@@ -32,7 +56,7 @@ set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_WIN32_EXECUTABLE TRUE)
 
-set(Qt6_DIR "C:/Qt/6.9.3/msvc2022_64/lib/cmake/Qt6")
+set(Qt6_DIR "C:/Qt/6.9.3/msvc2022_64/lib/cmake/Qt6" CACHE PATH "Qt6 CMake config directory")
 # Find Qt6
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Svg Xml SvgWidgets Concurrent)
 
@@ -110,7 +134,7 @@ set(HDR_FILES
     ${LIBDIRQT}/SvgLoaderWorker.h
     ${LIBDIRQT}/ConfigDialog.h
     ${LIBDIRQT}/StlLoader.h
-    ${LIBDIRQT}/MarcAPIinterface.h
+    ${LIBDIRQT}/MarcAPIInterface.h
     ${LIBDIRQT}/OrientationOptimizer.h
     ${LIBDIRQT}/OrientationOptimizerInterface.h
     ${LIBDIRQT}/slmcommons.h

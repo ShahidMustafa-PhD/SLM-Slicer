@@ -215,12 +215,22 @@ void BuildPlateInteractorStyle::updateTranslateDrag(int mouseX, int mouseY) {
 
     m_dragLatestTransforms.clear();
     m_dragLatestTransforms.reserve(m_dragInitialParts.size());
+    double clampedDeltaZ = delta[2];
     for (const auto& item : m_dragInitialParts) {
         Scene::PartTransform next = item.initialTransform;
         next.translation[0] += delta[0];
         next.translation[1] += delta[1];
         next.translation[2] += delta[2];
+        if (m_activeHandle == GizmoHandle::TranslateZ) {
+            const Scene::PartTransform clamped = m_scene->computeClampedAbovePlateTransform(item.id, next, true);
+            clampedDeltaZ = clamped.translation[2] - item.initialTransform.translation[2];
+            next = clamped;
+        }
         m_dragLatestTransforms.emplace_back(item.id, next);
+    }
+
+    if (m_activeHandle == GizmoHandle::TranslateZ) {
+        delta[2] = clampedDeltaZ;
     }
 
     m_scene->setPartsTransforms(m_dragLatestTransforms);
@@ -630,6 +640,18 @@ void BuildPlateInteractorStyle::OnLeftButtonUp() {
 
         // Push a single atomic QUndoCommand if transform actually changed
         if (!m_dragInitialParts.empty() && m_dragLatestTransforms.size() == m_dragInitialParts.size()) {
+            if (wasRotate && m_scene) {
+                for (auto& pair : m_dragLatestTransforms) {
+                    pair.second = m_scene->computeClampedAbovePlateTransform(pair.first, pair.second, true);
+                }
+                m_scene->setPartsTransforms(m_dragLatestTransforms);
+                if (m_gizmoManager) {
+                    Scene::Aabb3 selBounds{};
+                    if (m_scene->selectionWorldBounds(selBounds)) {
+                        m_gizmoManager->setCenter(selBounds.center());
+                    }
+                }
+            }
             bool changed = false;
             std::vector<std::pair<Scene::PartId, Scene::PartTransform>> before;
             before.reserve(m_dragInitialParts.size());

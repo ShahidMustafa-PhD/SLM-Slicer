@@ -13,7 +13,9 @@
 #include <QProgressBar>
 #include <QToolButton>
 #include <QElapsedTimer>
+#include <QPointer>
 #include <QTemporaryDir>
+#include <QUndoStack>
 
 #include <filesystem>
 #include <memory>
@@ -29,14 +31,20 @@
 #include "OrientationOptimizerInterface.h"
 #include "OrientationOptimizer.h"
 #include "toDllFromDll.h"
+#include "../core/config/BuildConfigSummary.hpp"
+#include "../infrastructure/MarcApiService.hpp"
+#include "../infrastructure/config/JsoncConfigReader.hpp"
 #include "../infrastructure/scene/BuildPlateScene.hpp"
+#include "../infrastructure/scene/SupportPreviewController.hpp"
 #include "../infrastructure/vtk/BuildPlateViewport.hpp"
 #include "../presentation/widgets/SceneObjectListWidget.hpp"
 #include "../presentation/widgets/TransformInspectorWidget.hpp"
 #include "../presentation/commands/SceneCommands.hpp"
-#include <QUndoStack>
 
+class QCheckBox;
+class QComboBox;
 class QLabel;
+class QPushButton;
 class QThread;
 
 QT_BEGIN_NAMESPACE
@@ -58,6 +66,7 @@ private slots:
     void onAddConfigsButtonClicked();
     void onShowHatchesButtonClicked();
     void onSliceButtonClicked();
+    void onGenerateSupportsButtonClicked();
 
     // File operations
     void onLoadSTLModelsRequested();
@@ -65,62 +74,70 @@ private slots:
     void onLoadBuildStyleRequested();
     void onLayerViewerRequested();
 
-    // Slicing operations
-    void performSliceViaDLL();
-
     // Logging
     void appendLogMessage(const QString& message);
 
 private:
     // ==================== UI Components ====================
     Ui::MainWindow *ui = nullptr;
-    
-    // Ribbon bar buttons
+
+    // Ribbon bar controls
     QPushButton *btnMenu = nullptr;
     QPushButton *btnHome = nullptr;
     QPushButton *btnSettings = nullptr;
     QPushButton *btnConfigIni = nullptr;
-    QPushButton *btnSlice = nullptr;        // ADDED: Slice button member variable
+    QPushButton *btnSlice = nullptr;
+    QPushButton *btnGenerateSupports = nullptr;
     QPushButton *btnShowHatches = nullptr;
-    
-    // Sidebars
+    QCheckBox *chkAutoSupports = nullptr;
+    QComboBox *cmbPlacementMode = nullptr;
+
+    // Viewport support controls
+    QPushButton *btnToggleSupportsVis = nullptr;
+    QComboBox *cmbSupportStyle = nullptr;
+    QSlider *sldSupportOpacity = nullptr;
+
+    // Sidebars & statistics labels
     QWidget *leftSidebar = nullptr;
     QWidget *contentArea = nullptr;
-    
-    // Main viewer and controls
+    QLabel *m_modelCountLabel = nullptr;
+    QLabel *m_configStatusLabel = nullptr;
+    QLabel *m_dllAbiStatusLabel = nullptr;
+
+    // Core scene, viewport, presentation widgets & DLL services
     MarcSLM::Scene::BuildPlateScene *m_scene = nullptr;
     QUndoStack *m_undoStack = nullptr;
+    std::unique_ptr<MarcSLM::Infrastructure::MarcApiService> m_apiService;
+    MarcSLM::Infrastructure::SupportPreviewController *m_supportController = nullptr;
     MarcSLM::Infrastructure::BuildPlateViewport *m_viewport = nullptr;
     MarcSLM::Presentation::SceneObjectListWidget *m_objectList = nullptr;
     MarcSLM::Presentation::TransformInspectorWidget *m_transformInspector = nullptr;
+
     QVBoxLayout *viewerLayout = nullptr;
     QTextEdit *textEdit = nullptr;
     QProgressBar *progressBar = nullptr;
     QLabel *m_coordLabel = nullptr;
     QLabel *m_sceneStatusLabel = nullptr;
-    QThread *m_sliceThread = nullptr;
-    
+    QPointer<QThread> m_sliceThread;
+
     // Dialogs
     ConfigDialog *configDialog = nullptr;
-    
+
     // Graphics scene (for SVG layers)
     QGraphicsScene *scene = nullptr;
-    QGraphicsSvgItem *svgItem = nullptr;
     QSlider *layerSlider = nullptr;
-    
-    // ==================== State Management ====================
+
+    // ==================== State & Configuration ====================
     bool isSidebarCollapsed = false;
     QPushButton *currentActiveButton = nullptr;
-    
-    // ==================== File Paths ====================
+
     std::filesystem::path buildConfigFilePath;
     std::filesystem::path buildStylesFilePath;
+    MarcSLM::Config::BuildConfigSummary m_buildConfigSummary{};
+    bool m_hasLoadedConfig = false;
+    MarcPlacementMode m_placementMode = MARC_PLACEMENT_GUI_EXPLICIT_XYZ;
     std::unique_ptr<QTemporaryDir> m_sliceStagingDir;
-    
-    // ==================== DLL Data Management ====================
-    GuiDataArray m_guiDataArrayForDll{nullptr, 0};
-    std::vector<InternalGuiModel> m_internalGuiDataArray;
-    
+
     // ==================== UI Setup Methods ====================
     void setupUserInterface(QWidget *centralWidget);
     void createRibbonBar(QVBoxLayout *mainLayout, QWidget *centralWidget);
@@ -130,27 +147,22 @@ private:
     void connectSignalsAndSlots();
     void applyStylesheets();
 
-    // ==================== Sidebar Management ====================
+    // ==================== Sidebar & Status Helpers ====================
     void activateButton(QPushButton *button);
     void animateSidebarToggle();
+    void updateSidebarStatistics();
+    void updateProgressDisplay(const QString& message, int percent);
 
-    // ==================== File Operations ====================
     // ==================== SVG Layer Viewer ====================
     void loadSvgIntoScene(const QString& filePath);
     void onLayerSliderValueChanged(int layerNumber);
     void loadLayerIntoScene(QGraphicsScene *scene, int layerNumber);
     void displayLayerViewerWindow();
 
+    // ==================== Model & Slicing Operations ====================
     void importModelFiles(const QStringList& paths);
-
-    // ==================== Slicing Operations ====================
-    bool prepareModelsForDLL();
-    void executeSlicingOperation(MarcHandle handle);
-
-    // ==================== DLL Data Conversion ====================
-    void cleanupGuiDataStructures();
-    void printGuiDataArrayDebugInfo();
-    void printInternalModelArrayDebugInfo();
+    bool buildSliceJobRequest(MarcSLM::Infrastructure::MarcJobRequest& outRequest);
+    void logSliceJobPlacementSummary(const MarcSLM::Infrastructure::MarcJobRequest& request);
 
     // ==================== Utilities ====================
     void orientationOptimization();

@@ -84,28 +84,48 @@ BuildPlateViewport::BuildPlateViewport(Scene::BuildPlateScene* scene,
     if (m_scene) {
         connect(m_scene, &Scene::BuildPlateScene::partAdded, this, [this](int id) {
             addOrUpdatePart(id);
+            addOrUpdateSupportActor(id);
         });
         connect(m_scene, &Scene::BuildPlateScene::partRemoved, this, [this](int id) {
+            if (m_interactorStyle) {
+                m_interactorStyle->cancelActiveInteraction();
+            }
+            removeSupportActor(id);
             removePartActor(id);
             updateSelectionVisuals();
             requestRender();
         });
         connect(m_scene, &Scene::BuildPlateScene::sceneCleared, this, [this]() {
+            if (m_interactorStyle) {
+                m_interactorStyle->cancelActiveInteraction();
+            }
+            for (auto& entry : m_supportActors) {
+                m_sceneRenderer->RemoveActor(entry.second.actor);
+            }
+            m_supportActors.clear();
             for (auto& entry : m_partActors) {
                 m_sceneRenderer->RemoveActor(entry.second.actor);
                 m_sceneRenderer->RemoveActor(entry.second.outlineActor);
             }
             m_partActors.clear();
-            m_gizmoManager->setVisible(false);
+            if (m_gizmoManager) {
+                m_gizmoManager->setVisible(false);
+            }
             requestRender();
         });
         connect(m_scene, &Scene::BuildPlateScene::partTransformChanged, this, [this](int id) {
             addOrUpdatePart(id);
+            addOrUpdateSupportActor(id);
             updateSelectionVisuals();
             requestRender();
         });
         connect(m_scene, &Scene::BuildPlateScene::partVisibilityChanged, this, [this](int id, bool) {
             addOrUpdatePart(id);
+            addOrUpdateSupportActor(id);
+            requestRender();
+        });
+        connect(m_scene, &Scene::BuildPlateScene::partSupportChanged, this, [this](int id) {
+            addOrUpdateSupportActor(id);
             requestRender();
         });
         connect(m_scene, &Scene::BuildPlateScene::selectionChanged, this, [this](const QList<int>&) {
@@ -123,6 +143,7 @@ BuildPlateViewport::BuildPlateViewport(Scene::BuildPlateScene* scene,
         connect(m_scene, &Scene::BuildPlateScene::logMessage, this, &BuildPlateViewport::logMessage);
         for (const Scene::ScenePart* part : m_scene->allPartsOrdered()) {
             addOrUpdatePart(part->id);
+            addOrUpdateSupportActor(part->id);
         }
     }
 
@@ -132,7 +153,29 @@ BuildPlateViewport::BuildPlateViewport(Scene::BuildPlateScene* scene,
 BuildPlateViewport::~BuildPlateViewport() {
     if (m_interactorStyle) {
         m_interactorStyle->cancelActiveInteraction();
+        m_interactorStyle->configure(nullptr, nullptr, nullptr, nullptr);
     }
+    if (m_axesWidget) {
+        m_axesWidget->SetEnabled(0);
+        m_axesWidget->SetInteractor(nullptr);
+    }
+    if (interactor()) {
+        interactor()->SetInteractorStyle(nullptr);
+    }
+    if (m_sceneRenderer) {
+        for (auto& entry : m_supportActors) {
+            m_sceneRenderer->RemoveActor(entry.second.actor);
+        }
+        for (auto& entry : m_partActors) {
+            m_sceneRenderer->RemoveActor(entry.second.actor);
+            m_sceneRenderer->RemoveActor(entry.second.outlineActor);
+        }
+        if (m_plateActor) m_sceneRenderer->RemoveActor(m_plateActor);
+        if (m_gridActor) m_sceneRenderer->RemoveActor(m_gridActor);
+    }
+    m_supportActors.clear();
+    m_partActors.clear();
+    m_gizmoManager.reset();
 }
 
 void BuildPlateViewport::createBuildPlateActors() {
@@ -272,12 +315,97 @@ void BuildPlateViewport::addOrUpdatePart(Scene::PartId id) {
     entry.outlineActor->SetVisibility(part->visible && (warning || selected) ? 1 : 0);
 }
 
+void BuildPlateViewport::addOrUpdateSupportActor(Scene::PartId id) {
+    if (!m_scene) {
+        return;
+    }
+    const Scene::ScenePart* part = m_scene->part(id);
+    if (!part || !part->support.mesh || part->support.state == Scene::PartSupportState::None) {
+        removeSupportActor(id);
+        return;
+    }
+
+    auto found = m_supportActors.find(id);
+    if (found == m_supportActors.end()) {
+        SupportRenderEntry entry;
+        entry.mapper = vtkSmartPointer<vtkPolyDataMapper>::New();
+        entry.actor = vtkSmartPointer<vtkActor>::New();
+        entry.actor->SetMapper(entry.mapper);
+        // Subordinate to parent part: NEVER pickable so clicking selects/drags the part, not supports!
+        entry.actor->SetPickable(false);
+        entry.localToWorldMatrix = vtkSmartPointer<vtkMatrix4x4>::New();
+        entry.localToWorldMatrix->Identity();
+        found = m_supportActors.emplace(id, std::move(entry)).first;
+        m_sceneRenderer->AddActor(found->second.actor);
+    }
+
+    SupportRenderEntry& entry = found->second;
+    entry.mapper->SetInputData(part->support.mesh);
+
+    // Zero Double-Transformation Guarantee:
+    // Build-plate world support meshes (MARC_COORD_BUILD_PLATE_WORLD) already incorporate
+    // the part's (xpos, ypos, zpos, roll, pitch, yaw) and MUST render with an identity transform.
+    if (part->support.coordinateFrame == MARC_COORD_BUILD_PLATE_WORLD) {
+        entry.actor->SetUserMatrix(nullptr);
+    } else {
+        const Scene::Mat4 m = Scene::TransformMath::toWorldMatrix(part->transform, part->rawBounds.center());
+        for (int r = 0; r < 4; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                entry.localToWorldMatrix->SetElement(r, c, m[r * 4 + c]);
+            }
+        }
+        entry.actor->SetUserMatrix(entry.localToWorldMatrix);
+    }
+
+    vtkProperty* prop = entry.actor->GetProperty();
+    const bool isStale = (part->support.state == Scene::PartSupportState::Stale);
+
+    if (m_supportStyle == SupportDisplayStyle::Wireframe) {
+        prop->SetRepresentationToWireframe();
+        prop->SetLineWidth(1.1f);
+    } else {
+        prop->SetRepresentationToSurface();
+    }
+
+    if (isStale) {
+        // Dimmed desaturated amber-slate indicates misaligned/outdated supports after part move/rotate
+        prop->SetColor(0.58, 0.54, 0.48);
+        prop->SetOpacity(std::clamp(m_supportOpacity * 0.35, 0.15, 0.32));
+        prop->SetAmbient(0.35);
+        prop->SetDiffuse(0.50);
+        prop->SetSpecular(0.05);
+    } else {
+        // Fresh DMLS support material: warm metallic amber/gold contrasting clearly against part colors
+        prop->SetColor(0.88, 0.58, 0.16);
+        const double targetOpacity = (m_supportStyle == SupportDisplayStyle::Solid)
+                                         ? 1.0
+                                         : m_supportOpacity;
+        prop->SetOpacity(targetOpacity);
+        prop->SetAmbient(0.25);
+        prop->SetDiffuse(0.72);
+        prop->SetSpecular(0.20);
+        prop->SetSpecularPower(22.0);
+    }
+
+    const bool shouldShow = m_globalSupportsVisible && part->visible && part->support.visible;
+    entry.actor->SetVisibility(shouldShow ? 1 : 0);
+}
+
 void BuildPlateViewport::updateAllParts() {
     if (!m_scene) {
         return;
     }
     for (const Scene::ScenePart* part : m_scene->allPartsOrdered()) {
         addOrUpdatePart(part->id);
+    }
+}
+
+void BuildPlateViewport::updateAllSupports() {
+    if (!m_scene) {
+        return;
+    }
+    for (const Scene::ScenePart* part : m_scene->allPartsOrdered()) {
+        addOrUpdateSupportActor(part->id);
     }
 }
 
@@ -305,6 +433,43 @@ void BuildPlateViewport::removePartActor(Scene::PartId id) {
     m_sceneRenderer->RemoveActor(found->second.actor);
     m_sceneRenderer->RemoveActor(found->second.outlineActor);
     m_partActors.erase(found);
+}
+
+void BuildPlateViewport::removeSupportActor(Scene::PartId id) {
+    const auto found = m_supportActors.find(id);
+    if (found == m_supportActors.end()) {
+        return;
+    }
+    m_sceneRenderer->RemoveActor(found->second.actor);
+    m_supportActors.erase(found);
+}
+
+void BuildPlateViewport::setGlobalSupportsVisible(bool visible) {
+    if (m_globalSupportsVisible == visible) {
+        return;
+    }
+    m_globalSupportsVisible = visible;
+    updateAllSupports();
+    requestRender();
+}
+
+void BuildPlateViewport::setSupportDisplayStyle(SupportDisplayStyle style) {
+    if (m_supportStyle == style) {
+        return;
+    }
+    m_supportStyle = style;
+    updateAllSupports();
+    requestRender();
+}
+
+void BuildPlateViewport::setSupportOpacity(double opacity) {
+    const double clamped = std::clamp(opacity, 0.10, 1.0);
+    if (std::abs(m_supportOpacity - clamped) < 1e-4) {
+        return;
+    }
+    m_supportOpacity = clamped;
+    updateAllSupports();
+    requestRender();
 }
 
 void BuildPlateViewport::requestRender() {

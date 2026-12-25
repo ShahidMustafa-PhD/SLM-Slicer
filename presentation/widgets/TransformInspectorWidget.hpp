@@ -9,24 +9,30 @@
 
 class QDoubleSpinBox;
 class QLabel;
+class QPushButton;
 class QUndoStack;
 
 namespace MarcSLM {
 namespace Presentation {
 
+/**
+ * @brief Displays and edits authoritative build-plate world coordinates:
+ *        - X, Y: Post-rotation world AABB center on build plate (plate center = 0, 0)
+ *        - Z (Support Lift): Post-rotation world minimum Z above build plate (Z >= 0)
+ *        - Rx, Ry, Rz: Extrinsic XYZ Euler orientation in degrees (preserving Z elevation)
+ */
 class TransformInspectorWidget : public QWidget {
     Q_OBJECT
 
 public:
     explicit TransformInspectorWidget(Scene::BuildPlateScene* scene,
-                                     QUndoStack* undoStack,
-                                     QWidget* parent = nullptr);
+                                      QUndoStack* undoStack,
+                                      QWidget* parent = nullptr);
 
 private:
     void refresh();
-    void commitPosition(int axis);
+    void commitWorldPosition();
     void commitRotation();
-    void commitZLift();
     void applySingleTransform(const Scene::PartTransform& transform,
                               const QString& text,
                               bool mergeable = false);
@@ -35,9 +41,8 @@ private:
 
     Scene::BuildPlateScene* m_scene = nullptr;
     QUndoStack* m_undoStack = nullptr;
-    std::array<QDoubleSpinBox*, 3> m_position{};
-    std::array<QDoubleSpinBox*, 3> m_rotation{};
-    QDoubleSpinBox* m_zLift = nullptr;
+    std::array<QDoubleSpinBox*, 3> m_position{}; // [0]=WorldCenterX, [1]=WorldCenterY, [2]=WorldMinZ (zLift)
+    std::array<QDoubleSpinBox*, 3> m_rotation{}; // Extrinsic XYZ degrees
     QLabel* m_metrics = nullptr;
     QLabel* m_selectionHint = nullptr;
     bool m_refreshing = false;

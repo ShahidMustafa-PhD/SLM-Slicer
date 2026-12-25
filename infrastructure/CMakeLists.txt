@@ -4,11 +4,17 @@ add_library(MarcInfrastructure STATIC
     VtkStlFileLoader.cpp
     VtkModelRenderer.cpp
     MarcDllAdapter.cpp
+    MarcApiService.cpp
+    MarcApiService.hpp
+    config/JsoncConfigReader.cpp
+    config/JsoncConfigReader.hpp
     scene/BuildPlateScene.cpp
+    scene/SupportPreviewController.cpp
     vtk/TransformGizmoManager.cpp
     vtk/BuildPlateInteractorStyle.cpp
     vtk/BuildPlateViewport.cpp
     scene/BuildPlateScene.hpp
+    scene/SupportPreviewController.hpp
     vtk/BuildPlateInteractorStyle.hpp
     vtk/BuildPlateViewport.hpp
 )
@@ -21,6 +27,7 @@ target_link_libraries(MarcInfrastructure PUBLIC
     VTK::CommonDataModel
     VTK::CommonTransforms
     VTK::FiltersCore
+    VTK::FiltersGeneral
     VTK::FiltersSources
     VTK::IOGeometry
     VTK::RenderingAnnotation
@@ -81,7 +88,10 @@ if(MSVC)
         /wd4275  # Disable non-DLL interface base class warnings
     )
     set_source_files_properties(
+        MarcApiService.cpp
+        config/JsoncConfigReader.cpp
         scene/BuildPlateScene.cpp
+        scene/SupportPreviewController.cpp
         vtk/TransformGizmoManager.cpp
         vtk/BuildPlateInteractorStyle.cpp
         vtk/BuildPlateViewport.cpp

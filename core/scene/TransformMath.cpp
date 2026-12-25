@@ -266,6 +266,64 @@ Vec3 TransformMath::evaluateDllVertex(const DllTransformParams& p, const Vec3& v
     return {x + p.xpos, y + p.ypos, z + p.zpos};
 }
 
+ExplicitPlacementParams TransformMath::toExplicitPlacementParams(const PartTransform& transform,
+                                                                 const Aabb3& exactWorldBounds) noexcept {
+    const Vec3 eulerRad = toExtrinsicXYZRad(transform.rotationQuat);
+    const Vec3 worldCenter = exactWorldBounds.center();
+
+    ExplicitPlacementParams out;
+    out.xpos = worldCenter[0];
+    out.ypos = worldCenter[1];
+    out.zpos = exactWorldBounds.minZ;
+    out.rollRad = eulerRad[0];
+    out.pitchRad = eulerRad[1];
+    out.yawRad = eulerRad[2];
+    out.scale = transform.scale;
+    return out;
+}
+
+std::vector<Vec3> TransformMath::evaluateExplicitPlacementVertices(const ExplicitPlacementParams& params,
+                                                                   const Vec3* rawVertices,
+                                                                   std::size_t count) {
+    std::vector<Vec3> out;
+    if (!rawVertices || count == 0) {
+        return out;
+    }
+    out.resize(count);
+
+    DllTransformParams rotOnly{};
+    rotOnly.rollRad = params.rollRad;
+    rotOnly.pitchRad = params.pitchRad;
+    rotOnly.yawRad = params.yawRad;
+
+    double minX =  std::numeric_limits<double>::infinity();
+    double maxX = -std::numeric_limits<double>::infinity();
+    double minY =  std::numeric_limits<double>::infinity();
+    double maxY = -std::numeric_limits<double>::infinity();
+    double minZ =  std::numeric_limits<double>::infinity();
+
+    for (std::size_t i = 0; i < count; ++i) {
+        const Vec3 r = evaluateDllVertex(rotOnly, rawVertices[i], params.scale);
+        out[i] = r;
+        minX = std::min(minX, r[0]);
+        maxX = std::max(maxX, r[0]);
+        minY = std::min(minY, r[1]);
+        maxY = std::max(maxY, r[1]);
+        minZ = std::min(minZ, r[2]);
+    }
+
+    const double dx = params.xpos - 0.5 * (minX + maxX);
+    const double dy = params.ypos - 0.5 * (minY + maxY);
+    const double dz = params.zpos - minZ;
+
+    for (Vec3& v : out) {
+        v[0] += dx;
+        v[1] += dy;
+        v[2] += dz;
+    }
+    return out;
+}
+
 } // namespace Scene
 } // namespace MarcSLM
 

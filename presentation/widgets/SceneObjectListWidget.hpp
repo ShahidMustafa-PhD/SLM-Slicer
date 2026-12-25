@@ -23,8 +23,11 @@ signals:
     void focusPartRequested(int partId);
     void logMessage(const QString& message);
     void importFilesRequested(const QStringList& paths);
+    void generateSupportsForPartRequested(int partId);
+    void loadSupportStlForPartRequested(int partId, const QString& stlPath);
 
 private:
+    void scheduleRebuild();
     void rebuild();
     void syncSelection();
     void addFiles();
@@ -38,6 +41,7 @@ private:
     QUndoStack* m_undoStack = nullptr;
     QTreeWidget* m_tree = nullptr;
     bool m_syncing = false;
+    bool m_rebuildScheduled = false;
 };
 
 } // namespace Presentation

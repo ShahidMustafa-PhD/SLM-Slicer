@@ -96,6 +96,26 @@ struct DllTransformParams {
     double yawRad = 0.0;   // Extrinsic Z rotation (radians)
 };
 
+/**
+ * @brief V2 pivot-invariant explicit build-plate placement parameters matching
+ *        MarcModelSpecV2 under MARC_PLACEMENT_GUI_EXPLICIT_XYZ.
+ *
+ * Contract:
+ * - Build-plate XY origin (0, 0) is plate center; Z = 0 is plate top surface.
+ * - Rotation R = Rz(yawRad) * Ry(pitchRad) * Rx(rollRad) applied after uniform `scale`.
+ * - (xpos, ypos) = post-rotation world AABB XY center (mm).
+ * - zpos = post-rotation world AABB minimum Z (mm, >= 0).
+ */
+struct ExplicitPlacementParams {
+    double xpos = 0.0;
+    double ypos = 0.0;
+    double zpos = 0.0;
+    double rollRad = 0.0;
+    double pitchRad = 0.0;
+    double yawRad = 0.0;
+    double scale = 1.0;
+};
+
 } // namespace Scene
 } // namespace MarcSLM
 

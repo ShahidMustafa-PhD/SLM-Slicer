@@ -26,6 +26,12 @@ class vtkOrientationMarkerWidget;
 namespace MarcSLM {
 namespace Infrastructure {
 
+enum class SupportDisplayStyle {
+    Translucent = 0,
+    Solid,
+    Wireframe
+};
+
 class BuildPlateViewport : public QVTKOpenGLNativeWidget {
     Q_OBJECT
 
@@ -47,6 +53,18 @@ public:
     void focusPart(Scene::PartId id);
     void importFiles(const QStringList& paths);
     void setHudBannerText(const QString& text);
+
+    // 3D Support Structure visualization controls
+    void setGlobalSupportsVisible(bool visible);
+    bool globalSupportsVisible() const noexcept { return m_globalSupportsVisible; }
+
+    void setSupportDisplayStyle(SupportDisplayStyle style);
+    SupportDisplayStyle supportDisplayStyle() const noexcept { return m_supportStyle; }
+
+    void setSupportOpacity(double opacity);
+    double supportOpacity() const noexcept { return m_supportOpacity; }
+
+    int supportActorCount() const noexcept { return static_cast<int>(m_supportActors.size()); }
 
     Scene::PartId partIdForActor(vtkActor* actor) const;
     vtkRenderer* sceneRenderer() const noexcept { return m_sceneRenderer; }
@@ -76,11 +94,20 @@ private:
         vtkSmartPointer<vtkMatrix4x4> matrix;
     };
 
+    struct SupportRenderEntry {
+        vtkSmartPointer<vtkPolyDataMapper> mapper;
+        vtkSmartPointer<vtkActor> actor;
+        vtkSmartPointer<vtkMatrix4x4> localToWorldMatrix;
+    };
+
     void createBuildPlateActors();
     void addOrUpdatePart(Scene::PartId id);
+    void addOrUpdateSupportActor(Scene::PartId id);
     void updateAllParts();
+    void updateAllSupports();
     void updateSelectionVisuals();
     void removePartActor(Scene::PartId id);
+    void removeSupportActor(Scene::PartId id);
     void requestRender();
     void setCursorHint(bool overGizmo, bool dragging, bool layFlatMode);
 
@@ -94,6 +121,11 @@ private:
     vtkSmartPointer<vtkActor> m_plateActor;
     vtkSmartPointer<vtkActor> m_gridActor;
     std::unordered_map<Scene::PartId, PartRenderEntry> m_partActors;
+    std::unordered_map<Scene::PartId, SupportRenderEntry> m_supportActors;
+
+    bool m_globalSupportsVisible = true;
+    SupportDisplayStyle m_supportStyle = SupportDisplayStyle::Translucent;
+    double m_supportOpacity = 0.72;
 };
 
 } // namespace Infrastructure
