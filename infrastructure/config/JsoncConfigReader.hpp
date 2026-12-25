@@ -13,10 +13,6 @@ namespace Infrastructure {
  */
 class JsoncConfigReader {
 public:
-    /**
-     * @brief Parses build configuration summary fields ("layer_thickness", "support_type", etc.)
-     *        from a JSON or JSONC file on disk.
-     */
     static bool readBuildConfig(const QString& filePath,
                                 Config::BuildConfigSummary& outSummary,
                                 QString& outError);

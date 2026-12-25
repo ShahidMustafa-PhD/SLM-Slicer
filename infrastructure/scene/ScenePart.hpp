@@ -32,7 +32,6 @@ struct PartSupportData {
     double overhangAreaMm2 = 0.0;
     double supportVolumeMm3 = 0.0;
     bool visible = true;
-    bool fromV1Fallback = false;
     QString sourceStlPath;
     QString lastError;
 };

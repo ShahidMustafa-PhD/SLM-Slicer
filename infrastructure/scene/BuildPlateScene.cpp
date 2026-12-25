@@ -7,8 +7,6 @@
 #include <vtkPoints.h>
 #include <vtkSTLReader.h>
 #include <vtkSTLWriter.h>
-#include <vtkTransform.h>
-#include <vtkTransformPolyDataFilter.h>
 #include <vtkTriangleFilter.h>
 
 #include <algorithm>
@@ -443,7 +441,6 @@ bool BuildPlateScene::applyPartSupportOutput(const Infrastructure::MarcSupportMe
     p->support.triangleCount = output.triangleCount;
     p->support.overhangAreaMm2 = output.overhangAreaMm2;
     p->support.supportVolumeMm3 = output.supportVolumeMm3;
-    p->support.fromV1Fallback = output.fromV1Fallback;
     p->support.sourceStlPath = output.supportStlPath;
     p->support.lastError.clear();
 
@@ -479,7 +476,6 @@ bool BuildPlateScene::attachManualSupportMesh(PartId id,
     p->support.bounds = bounds;
     p->support.triangleCount = static_cast<std::uint64_t>(p->support.mesh->GetNumberOfPolys());
     p->support.sourceStlPath = stlPath;
-    p->support.fromV1Fallback = false;
     p->support.lastError.clear();
     emit partSupportChanged(id);
     return true;
@@ -823,44 +819,28 @@ std::vector<Infrastructure::MarcJobModelSpec> BuildPlateScene::createMarcJobSnap
     const QString& buildConfigPath,
     const QString& stylesConfigPath,
     const QString& stagingDir,
-    bool requireShortPathsForV1,
     QString& outError) const {
     std::vector<Infrastructure::MarcJobModelSpec> snapshot;
 
-    const std::size_t maxPathLen = requireShortPathsForV1 ? 99u : (MARC_MAX_PATH_LEN - 1u);
-    QString effectiveBuildCfg = QDir::toNativeSeparators(buildConfigPath);
-    QString effectiveStylesCfg = QDir::toNativeSeparators(stylesConfigPath);
+    constexpr std::size_t maxPathLen = MARC_MAX_PATH_LEN - 1u;
+    const QString effectiveBuildCfg = QDir::toNativeSeparators(buildConfigPath);
+    const QString effectiveStylesCfg = QDir::toNativeSeparators(stylesConfigPath);
 
-    // If V1 fallback requires <=99-char config paths and user's path is longer, stage config into temp dir
-    auto stageConfigIfLong = [&](QString& cfgPath, const QString& stagedName) -> bool {
-        if (cfgPath.isEmpty() || static_cast<std::size_t>(cfgPath.toUtf8().size()) <= maxPathLen) {
-            return true;
-        }
-        QDir dir(stagingDir);
-        if (!dir.exists() && !dir.mkpath(".")) {
-            outError = QString("Unable to create temporary staging directory: %1").arg(stagingDir);
-            return false;
-        }
-        const QString stagedCfg = QDir::toNativeSeparators(dir.filePath(stagedName));
-        if (static_cast<std::size_t>(stagedCfg.toUtf8().size()) > maxPathLen) {
-            outError = QString("Config path (%1 chars) and staged path (%2 chars) exceed DLL buffer limit (%3 chars).")
-                           .arg(cfgPath.toUtf8().size())
-                           .arg(stagedCfg.toUtf8().size())
-                           .arg(maxPathLen);
-            return false;
-        }
-        QFile::remove(stagedCfg);
-        if (!QFile::copy(cfgPath, stagedCfg)) {
-            outError = QString("Failed to stage configuration file to short path: %1").arg(stagedCfg);
-            return false;
-        }
-        cfgPath = stagedCfg;
-        return true;
-    };
-
-    if (!stageConfigIfLong(effectiveBuildCfg, QStringLiteral("bcfg.json")) ||
-        !stageConfigIfLong(effectiveStylesCfg, QStringLiteral("scfg.json"))) {
+    if (static_cast<std::size_t>(effectiveBuildCfg.toUtf8().size()) > maxPathLen ||
+        static_cast<std::size_t>(effectiveStylesCfg.toUtf8().size()) > maxPathLen) {
+        outError = QString("Config JSON path exceeds %1-byte V2 DLL buffer limit.").arg(maxPathLen);
         return {};
+    }
+
+    // Count stem occurrences across visible parts so duplicated models ALWAYS get unique
+    // staged filenames (p<id>.stl) and never collide on exported support STL filenames.
+    std::unordered_map<std::string, int> stemCounts;
+    for (PartId id : m_partOrder) {
+        const ScenePart* p = part(id);
+        if (p && p->visible) {
+            const std::string stemLower = QFileInfo(p->sourceFilePath).completeBaseName().toLower().toStdString();
+            ++stemCounts[stemLower];
+        }
     }
 
     for (PartId id : m_partOrder) {
@@ -872,14 +852,13 @@ std::vector<Infrastructure::MarcJobModelSpec> BuildPlateScene::createMarcJobSnap
         const QFileInfo srcInfo(p->sourceFilePath);
         QString effectiveStl = QDir::toNativeSeparators(p->sourceFilePath);
         const QString ext = srcInfo.suffix().toLower();
-        const bool hasNonUnitScale = (std::abs(p->transform.scale - 1.0) > 1e-6);
+        const std::string stemLower = srcInfo.completeBaseName().toLower().toStdString();
+        const bool duplicateStem = (stemCounts[stemLower] > 1);
         const bool pathTooLong = (static_cast<std::size_t>(effectiveStl.toUtf8().size()) > maxPathLen);
-        const bool needsStaging = (ext != "stl") || pathTooLong || (requireShortPathsForV1 && hasNonUnitScale);
+        const bool needsStaging = duplicateStem || (ext != "stl") || pathTooLong;
 
-        ExplicitPlacementParams explicitParams =
+        const ExplicitPlacementParams explicitParams =
             TransformMath::toExplicitPlacementParams(p->transform, p->worldBounds);
-        DllTransformParams v1Params =
-            TransformMath::toDllParams(p->transform, p->rawBounds.center());
 
         if (needsStaging) {
             QDir dir(stagingDir);
@@ -889,29 +868,16 @@ std::vector<Infrastructure::MarcJobModelSpec> BuildPlateScene::createMarcJobSnap
             }
             const QString stagedFile = QDir::toNativeSeparators(dir.filePath(QString("p%1.stl").arg(p->id)));
             if (static_cast<std::size_t>(stagedFile.toUtf8().size()) > maxPathLen) {
-                outError = QString("Staged STL path exceeds %1-character DLL buffer limit: %2")
+                outError = QString("Staged STL path exceeds %1-byte V2 DLL buffer limit: %2")
                                .arg(maxPathLen)
                                .arg(stagedFile);
                 return {};
             }
 
-            vtkSmartPointer<vtkPolyData> meshToWrite = p->mesh;
-            if (requireShortPathsForV1 && hasNonUnitScale) {
-                // Bake uniform scale directly into the staged mesh for V1 DLL compatibility
-                auto scaleXf = vtkSmartPointer<vtkTransform>::New();
-                scaleXf->Scale(p->transform.scale, p->transform.scale, p->transform.scale);
-                auto xfFilter = vtkSmartPointer<vtkTransformPolyDataFilter>::New();
-                xfFilter->SetInputData(p->mesh);
-                xfFilter->SetTransform(scaleXf);
-                xfFilter->Update();
-                meshToWrite = xfFilter->GetOutput();
-                explicitParams.scale = 1.0;
-            }
-
             auto writer = vtkSmartPointer<vtkSTLWriter>::New();
             writer->SetFileName(stagedFile.toUtf8().constData());
             writer->SetFileTypeToBinary();
-            writer->SetInputData(meshToWrite);
+            writer->SetInputData(p->mesh);
             if (writer->Write() != 1) {
                 outError = QString("Failed to write temporary staged STL for '%1'.").arg(p->name);
                 return {};
@@ -929,37 +895,12 @@ std::vector<Infrastructure::MarcJobModelSpec> BuildPlateScene::createMarcJobSnap
         spec.stylesConfigPath = effectiveStylesCfg;
         spec.expectedWorldBounds = p->worldBounds;
         spec.explicitPlacement = explicitParams;
-        spec.v1OriginPlacement = v1Params;
         spec.generateSupports = true;
 
         snapshot.push_back(std::move(spec));
     }
 
     return snapshot;
-}
-
-std::vector<InternalGuiModel> BuildPlateScene::createDllSnapshot(const QString& buildConfigPath,
-                                                                 const QString& stylesConfigPath,
-                                                                 const QString& stagingDir,
-                                                                 QString& outError) const {
-    const auto specs = createMarcJobSnapshot(buildConfigPath, stylesConfigPath, stagingDir, true, outError);
-    std::vector<InternalGuiModel> out;
-    out.reserve(specs.size());
-    for (const auto& s : specs) {
-        InternalGuiModel entry{};
-        entry.path = s.effectiveStlPath.toStdString();
-        entry.buildconfig = s.buildConfigPath.toStdString();
-        entry.stylesconfig = s.stylesConfigPath.toStdString();
-        entry.model_number = s.partId;
-        entry.xpos = s.explicitPlacement.xpos;
-        entry.ypos = s.explicitPlacement.ypos;
-        entry.zpos = s.explicitPlacement.zpos;
-        entry.roll = s.explicitPlacement.rollRad;
-        entry.pitch = s.explicitPlacement.pitchRad;
-        entry.yaw = s.explicitPlacement.yawRad;
-        out.push_back(std::move(entry));
-    }
-    return out;
 }
 
 } // namespace Scene

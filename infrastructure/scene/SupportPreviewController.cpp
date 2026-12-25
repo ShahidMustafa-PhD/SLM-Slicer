@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QMetaObject>
 
+#include <algorithm>
 #include <cmath>
 
 namespace MarcSLM {
@@ -118,13 +119,8 @@ void SupportPreviewController::onPartTransformMutated(int partId) {
         return;
     }
 
-    // Only auto-trigger rapid background DLL generation when V2 support preview is available;
-    // on older V1 DLLs, avoid auto-launching full layer-slicing exports during interactive gizmo moves.
-    if (m_apiService) {
-        const MarcApiCapabilities caps = m_apiService->ensureLoaded();
-        if (!caps.hasSupportPreview) {
-            return;
-        }
+    if (m_apiService && !m_apiService->ensureLoaded().dllLoaded) {
+        return;
     }
 
     if (m_pendingAutoTargetPartId == -1 || m_pendingAutoTargetPartId == partId) {
@@ -169,40 +165,17 @@ void SupportPreviewController::requestSupportPreview(int targetPartId, bool expl
     }
 
     const MarcApiCapabilities caps = m_apiService->ensureLoaded();
-    if (!caps.dllLoaded && explicitUserAction) {
-        emit logMessage(QString("-%1").arg(caps.loadError));
-        emit previewFinished(false, caps.loadError);
+    if (!caps.dllLoaded) {
+        if (explicitUserAction) {
+            emit logMessage(QString("-%1").arg(caps.loadError));
+            emit previewFinished(false, caps.loadError);
+        }
         return;
     }
 
     if (m_buildConfigPath.isEmpty() || !QFileInfo::exists(m_buildConfigPath)) {
         if (explicitUserAction) {
-            // Even without config loaded, check if pre-exported OutPut/<stem>_Supports_*.stl exists on disk!
-            QString stagingErr;
-            if (ensurePreviewStagingDir(stagingErr)) {
-                QString snapErr;
-                MarcJobRequest diskReq;
-                diskReq.models = m_scene->createMarcJobSnapshot(
-                    QString(), QString(), m_previewDir->path(), false, snapErr);
-                diskReq.targetPartId = targetPartId;
-                diskReq.allowV1FullSliceFallback = false;
-                if (!diskReq.models.empty()) {
-                    bool anyExisting = false;
-                    for (const auto& m : diskReq.models) {
-                        if (!MarcApiService::discoverExportedSupportStl(m, QStringLiteral("tree"), QString()).isEmpty()) {
-                            anyExisting = true;
-                            break;
-                        }
-                    }
-                    if (anyExisting) {
-                        emit logMessage(tr("-No config JSON loaded; loading discovered support STL(s) from OutPut/..."));
-                        const std::uint64_t gen = ++m_generation;
-                        launchWorkerJob(std::move(diskReq), gen);
-                        return;
-                    }
-                }
-            }
-            const QString msg = tr("Please select a build configuration JSON file ('Add Config') before generating supports, or use right-click -> 'Load Support STL...' on a part.");
+            const QString msg = tr("Please select a build configuration JSON file ('Add Config JSON') before generating supports.");
             emit logMessage(QString("-%1").arg(msg));
             emit previewFinished(false, msg);
         }
@@ -216,21 +189,29 @@ void SupportPreviewController::requestSupportPreview(int targetPartId, bool expl
         return;
     }
 
-    // Prepare comment-stripped preview config ensuring 3D support mesh export is enabled
-    const QString previewCfgPath = QDir(m_previewDir->path()).filePath(QStringLiteral("preview_cfg.json"));
+    // Create a fresh per-attempt job folder so 2nd/3rd attempts never read leftover files from prior runs!
+    const std::uint64_t gen = ++m_generation;
+    const QString jobRoot = QDir(m_previewDir->path()).filePath(QString("job_%1").arg(gen));
+    const QString jobOutDir = QDir(jobRoot).filePath(QStringLiteral("OutPut"));
+    if (!QDir().mkpath(jobOutDir)) {
+        const QString err = tr("Failed to create per-job preview directory: %1").arg(jobOutDir);
+        emit logMessage(QString("-%1").arg(err));
+        emit previewFinished(false, err);
+        return;
+    }
+
+    const QString previewCfgPath = QDir(jobRoot).filePath(QStringLiteral("preview_cfg.json"));
     QString cfgErr;
     const QString effectiveCfgPath =
         JsoncConfigReader::writePreviewConfigOverride(m_buildConfigPath, previewCfgPath, cfgErr)
             ? previewCfgPath
             : m_buildConfigPath;
 
-    const bool requireShortV1Paths = !caps.hasV2Models;
     QString snapErr;
     std::vector<MarcJobModelSpec> models = m_scene->createMarcJobSnapshot(
         effectiveCfgPath,
         effectiveCfgPath,
-        m_previewDir->path(),
-        requireShortV1Paths,
+        jobRoot,
         snapErr);
 
     if (models.empty()) {
@@ -240,9 +221,12 @@ void SupportPreviewController::requestSupportPreview(int targetPartId, bool expl
         return;
     }
 
+    // Clear previous support geometry on target part(s) before regenerating so stale meshes never linger
     if (targetPartId > 0) {
+        m_scene->clearPartSupports(targetPartId);
         m_scene->setPartSupportGenerating(targetPartId);
     } else {
+        m_scene->clearAllSupports();
         m_scene->setAllVisibleSupportsGenerating();
     }
 
@@ -253,14 +237,11 @@ void SupportPreviewController::requestSupportPreview(int targetPartId, bool expl
     req.placementMode = m_placementMode;
     req.configJsonPath = effectiveCfgPath;
     req.stylesJsonPath = effectiveCfgPath;
-    req.outputDirectory = QDir(m_previewDir->path()).filePath(QStringLiteral("OutPut"));
-    QDir().mkpath(req.outputDirectory);
+    req.outputDirectory = jobOutDir;
     req.configSummary = m_configSummary;
     req.models = std::move(models);
     req.targetPartId = targetPartId;
-    req.allowV1FullSliceFallback = explicitUserAction && !caps.hasSupportPreview;
 
-    const std::uint64_t gen = ++m_generation;
     launchWorkerJob(std::move(req), gen);
 }
 
@@ -439,7 +420,7 @@ int SupportPreviewController::applySupportOutputs(
             continue;
         }
 
-        // Quantitative alignment audit: check support base on Z=0 and optional elevated-part parity
+        // Quantitative alignment audit: verify support base on Z=0 and optional elevated-part parity
         const double baseZError = std::abs(out.supportBounds.minZ);
         QString alignReport = QString("Z_base=%1 mm").arg(out.supportBounds.minZ, 0, 'f', 3);
 
@@ -455,14 +436,6 @@ int SupportPreviewController::applySupportOutputs(
                                        .arg(dx, 0, 'f', 3)
                                        .arg(dy, 0, 'f', 3)
                                        .arg(dz, 0, 'f', 3);
-                    if ((dx > 0.05 || dy > 0.05 || dz > 0.05) && out.fromV1Fallback) {
-                        emit logMessage(tr("-Note: Older V1 DLL exported supports at auto-centered coordinates "
-                                           "(dXY=%1/%2 mm, dZ=%3 mm). Rebuilding D:\\Slicer-Library with V2 "
-                                           "MARC_PLACEMENT_GUI_EXPLICIT_XYZ will lock dXYZ < 0.05 mm.")
-                                            .arg(dx, 0, 'f', 2)
-                                            .arg(dy, 0, 'f', 2)
-                                            .arg(dz, 0, 'f', 2));
-                    }
                     break;
                 }
             }

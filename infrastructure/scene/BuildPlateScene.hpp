@@ -113,25 +113,16 @@ public:
     QString validationSummaryText() const;
 
     /**
-     * @brief Creates a thread-safe V2/V1 job snapshot for MarcApiService on the GUI thread.
+     * @brief Creates a thread-safe V2 job snapshot for MarcApiService on the GUI thread.
      *
-     * Stages binary STLs in `stagingDir` only when required (e.g., V1 <=99-char path limit
-     * when `requireShortPathsForV1` is true, or baked uniform scale when V2 scale is unavailable).
+     * Stages unique binary STLs (`p<id>.stl`) in `stagingDir` whenever duplicated parts share
+     * a source filename stem or when a source path exceeds MARC_MAX_PATH_LEN - 1 bytes.
      */
     std::vector<Infrastructure::MarcJobModelSpec> createMarcJobSnapshot(
         const QString& buildConfigPath,
         const QString& stylesConfigPath,
         const QString& stagingDir,
-        bool requireShortPathsForV1,
         QString& outError) const;
-
-    /**
-     * @brief Legacy V1 helper preserved for backward compatibility.
-     */
-    std::vector<InternalGuiModel> createDllSnapshot(const QString& buildConfigPath,
-                                                    const QString& stylesConfigPath,
-                                                    const QString& stagingDir,
-                                                    QString& outError) const;
 
 signals:
     void partAdded(int partId);

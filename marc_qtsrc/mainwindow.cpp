@@ -956,24 +956,17 @@ void MainWindow::updateSidebarStatistics()
     if (m_dllAbiStatusLabel && m_apiService) {
         const auto caps = m_apiService->ensureLoaded();
         if (!caps.dllLoaded) {
-            m_dllAbiStatusLabel->setText(tr("Not Found"));
+            m_dllAbiStatusLabel->setText(tr("V2 DLL Required"));
             m_dllAbiStatusLabel->setToolTip(caps.loadError);
             m_dllAbiStatusLabel->setStyleSheet(
                 "QLabel { color: #E74C3C; font-weight: 600; font-size: 11px; padding: 2px; }");
-        } else if (caps.hasSupportPreview && caps.hasExplicitPlacement) {
+        } else {
             const unsigned int maj = (caps.abiVersion >> 16) & 0xFFFFu;
             const unsigned int min = caps.abiVersion & 0xFFFFu;
-            m_dllAbiStatusLabel->setText(QString("ABI v%1.%2 (Native)").arg(maj).arg(min));
+            m_dllAbiStatusLabel->setText(QString("ABI v%1.%2 (Strict V2)").arg(maj).arg(min));
             m_dllAbiStatusLabel->setToolTip(caps.dllPath);
             m_dllAbiStatusLabel->setStyleSheet(
                 "QLabel { color: #27AE60; font-weight: 600; font-size: 11px; padding: 2px; }");
-        } else {
-            m_dllAbiStatusLabel->setText(tr("ABI v1 (Compat Fallback)"));
-            m_dllAbiStatusLabel->setToolTip(
-                tr("%1\nRebuild D:\\Slicer-Library with updated MarcAPIInterface.h for native V2 support preview & explicit XYZ.")
-                    .arg(caps.dllPath));
-            m_dllAbiStatusLabel->setStyleSheet(
-                "QLabel { color: #D35400; font-weight: 600; font-size: 11px; padding: 2px; }");
         }
     }
 }
@@ -1068,10 +1061,9 @@ void MainWindow::onGenerateSupportsButtonClicked()
     if (!m_supportController || !m_sliceThread.isNull()) {
         return;
     }
-    const int targetPart = (m_scene && m_scene->selectedPartIds().size() == 1)
-                               ? m_scene->selectedPartIds().front()
-                               : -1;
-    m_supportController->requestSupportPreview(targetPart, true);
+    // Always regenerate supports cleanly for all visible parts on the build plate
+    // (use right-click -> 'Generate / Update Supports' in the model list for a single part).
+    m_supportController->requestSupportPreview(-1, true);
 }
 
 void MainWindow::onSliceButtonClicked()
@@ -1083,6 +1075,9 @@ void MainWindow::onSliceButtonClicked()
     // Cancel any in-flight support preview cleanly so slicing owns the DLL immediately
     if (m_supportController) {
         m_supportController->cancelAndWait();
+    }
+    if (m_scene) {
+        m_scene->clearAllSupports();
     }
 
     if (textEdit) {
@@ -1408,7 +1403,6 @@ bool MainWindow::buildSliceJobRequest(MarcSLM::Infrastructure::MarcJobRequest& o
 
     const QString buildCfgQStr = QString::fromStdWString(buildConfigFilePath.wstring());
     const QString stylesCfgQStr = QString::fromStdWString(buildStylesFilePath.wstring());
-    const bool requireShortPathsForV1 = !caps.hasV2Models;
 
     QString snapshotError;
     std::vector<MarcSLM::Infrastructure::MarcJobModelSpec> models =
@@ -1416,7 +1410,6 @@ bool MainWindow::buildSliceJobRequest(MarcSLM::Infrastructure::MarcJobRequest& o
             buildCfgQStr,
             stylesCfgQStr,
             m_sliceStagingDir->path(),
-            requireShortPathsForV1,
             snapshotError);
 
     if (models.empty()) {

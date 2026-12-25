@@ -22,15 +22,12 @@ namespace Infrastructure {
 
 struct MarcApiCapabilities {
     bool dllLoaded = false;
-    std::uint32_t abiVersion = 0x00010000u; // 1.0 when get_api_version() is absent
-    bool hasV2Models = false;               // set_models_v2
-    bool hasExplicitPlacement = false;      // set_placement_mode
-    bool hasOutputDirectory = false;        // set_output_directory
-    bool hasSupportPreview = false;         // generate_supports_preview + get/free_support_results
-    bool hasSingleModelPreview = false;     // generate_supports_for_model
-    bool hasCancellation = false;           // cancel_current_operation
-    bool hasProgressCallback = false;       // register_progress_callback
-    bool hasLastErrorMessage = false;       // get_last_error_message
+    std::uint32_t abiVersion = 0u;
+    bool hasSingleModelPreview = false;     // Optional: generate_supports_for_model
+    bool hasOutputDirectory = false;        // Optional: set_output_directory
+    bool hasCancellation = false;           // Optional: cancel_current_operation
+    bool hasProgressCallback = false;       // Optional: register_progress_callback
+    bool hasLastErrorMessage = false;       // Optional: get_last_error_message
     QString dllPath;
     QString loadError;
 };
@@ -42,13 +39,12 @@ struct MarcJobModelSpec {
     std::int32_t partId = 0;
     std::uint64_t transformEpoch = 0;
     QString partName;
-    QString originalStem;     // Original STL base name without extension
-    QString effectiveStlPath; // Native path (staged if needed for V1 <=99-byte limit or scale)
+    QString originalStem;
+    QString effectiveStlPath;
     QString buildConfigPath;
     QString stylesConfigPath;
     Scene::Aabb3 expectedWorldBounds{};
     Scene::ExplicitPlacementParams explicitPlacement{}; // V2 rotated-AABB world coords
-    Scene::DllTransformParams v1OriginPlacement{};      // V1 raw-origin transform coords
     bool generateSupports = true;
 };
 
@@ -65,19 +61,12 @@ struct MarcJobRequest {
 
     // Optional single-part target (-1 = all models in `models`)
     std::int32_t targetPartId = -1;
-
-    // Fallback policy when running against an older V1 DLL lacking generate_supports_preview:
-    // - Always attempts fast discovery of existing OutPut/<stem>_Supports_<type>.stl
-    // - If `allowV1FullSliceFallback` is true and no existing support STL is found, executes
-    //   the V1 pipeline to export fresh support meshes on explicit user request.
-    bool allowV1FullSliceFallback = false;
 };
 
 struct MarcSupportMeshOutput {
     std::int32_t partId = 0;
     std::uint64_t transformEpoch = 0;
     bool succeeded = false;
-    bool fromV1Fallback = false;
     MarcCoordinateFrame coordinateFrame = MARC_COORD_BUILD_PLATE_WORLD;
     vtkSmartPointer<vtkPolyData> supportMesh;
     Scene::Aabb3 supportBounds{};
@@ -94,17 +83,17 @@ struct MarcSupportMeshOutput {
 struct MarcJobOutcome {
     bool succeeded = false;
     bool cancelled = false;
-    bool usedV1Fallback = false;
     QString errorMessage;
     QStringList logs;
     std::vector<MarcSupportMeshOutput> supportOutputs;
 };
 
 /**
- * @brief Thread-safe, dynamic-loading service wrapping libmarcapi.dll (C-ABI v1 & v2).
+ * @brief Thread-safe, strict ABI v2.0 dynamic service wrapping libmarcapi.dll.
  *
  * Guarantees:
- * - Zero link-time dependency on V2 exports (safe against older libmarcapi.dll binaries).
+ * - Strictly requires V2 exports (get_api_version >= 2.0, set_placement_mode, set_models_v2,
+ *   generate_supports_preview, get_support_results, free_support_results); never falls back to V1.
  * - Suppresses blocking Win32 DLL MessageBoxes via set_ui_alerts_enabled(0).
  * - Frees all DLL-allocated arrays strictly through matching DLL free_* exports.
  * - Constructs pure VTK data objects (vtkPolyData) on worker thread without touching OpenGL/UI.
@@ -140,15 +129,6 @@ public:
                                            QString& outError);
 
     /**
-     * @brief Searches candidate OutPut directories for `<stem>_Supports_<type>.stl`
-     *        or `<stem>_Supports.stl`.
-     */
-    static QString discoverExportedSupportStl(const MarcJobModelSpec& model,
-                                              const QString& supportType,
-                                              const QString& preferredOutputDir,
-                                              QString* outElevatedPartStl = nullptr);
-
-    /**
      * @brief Cooperative thread-safe cancellation of any currently running DLL job.
      */
     void cancelActiveOperation();
@@ -156,6 +136,9 @@ public:
 
 private:
     QString queryDllLastError() const;
+    static void collectSupportResults(MarcHandle handle,
+                                      const MarcJobRequest& request,
+                                      MarcJobOutcome& outcome);
     static vtkSmartPointer<vtkPolyData> buildPolyDataFromBuffers(const float* vertices,
                                                                  std::uint32_t vertexCount,
                                                                  const std::uint32_t* indices,
