@@ -341,10 +341,11 @@ void BuildPlateViewport::addOrUpdateSupportActor(Scene::PartId id) {
 
     SupportRenderEntry& entry = found->second;
     entry.mapper->SetInputData(part->support.mesh);
+    entry.mapper->Modified();
 
     // Zero Double-Transformation Guarantee:
-    // Build-plate world support meshes (MARC_COORD_BUILD_PLATE_WORLD) already incorporate
-    // the part's (xpos, ypos, zpos, roll, pitch, yaw) and MUST render with an identity transform.
+    // V2 build-plate world support meshes (MARC_COORD_BUILD_PLATE_WORLD) already incorporate
+    // the part's (xpos, ypos, zpos, roll, pitch, yaw) and ALWAYS render with an identity transform.
     if (part->support.coordinateFrame == MARC_COORD_BUILD_PLATE_WORLD) {
         entry.actor->SetUserMatrix(nullptr);
     } else {
