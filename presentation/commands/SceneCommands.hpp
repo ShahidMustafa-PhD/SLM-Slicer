@@ -80,6 +80,25 @@ private:
     bool m_after;
 };
 
+class SetPartConfigsCommand final : public QUndoCommand {
+public:
+    SetPartConfigsCommand(
+        Scene::BuildPlateScene* scene,
+        std::vector<std::pair<Scene::PartId, Config::BuildConfigOverrides>> before,
+        std::vector<std::pair<Scene::PartId, Config::BuildConfigOverrides>> after,
+        const QString& text,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    void apply(const std::vector<std::pair<Scene::PartId, Config::BuildConfigOverrides>>& states);
+
+    Scene::BuildPlateScene* m_scene;
+    std::vector<std::pair<Scene::PartId, Config::BuildConfigOverrides>> m_before;
+    std::vector<std::pair<Scene::PartId, Config::BuildConfigOverrides>> m_after;
+};
+
 } // namespace Presentation
 } // namespace MarcSLM
 

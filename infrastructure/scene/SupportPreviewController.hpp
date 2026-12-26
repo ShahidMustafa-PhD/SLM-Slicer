@@ -75,6 +75,7 @@ public:
      * @brief Cancels any active background preview job and waits cleanly for thread exit.
      */
     void cancelAndWait();
+    void requestCancel();
 
 signals:
     void busyChanged(bool busy);

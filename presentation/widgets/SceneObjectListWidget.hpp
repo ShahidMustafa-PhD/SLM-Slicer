@@ -19,27 +19,31 @@ public:
                                    QUndoStack* undoStack,
                                    QWidget* parent = nullptr);
 
+    void addFiles();
+    void duplicateSelection();
+    void deleteSelection();
+    void resetSelection();
+    void autoArrange();
+
 signals:
     void focusPartRequested(int partId);
     void logMessage(const QString& message);
     void importFilesRequested(const QStringList& paths);
     void generateSupportsForPartRequested(int partId);
     void loadSupportStlForPartRequested(int partId, const QString& stlPath);
+    void editPartParametersRequested(const QList<int>& partIds);
 
 private:
     void scheduleRebuild();
     void rebuild();
     void syncSelection();
-    void addFiles();
-    void duplicateSelection();
-    void deleteSelection();
-    void resetSelection();
-    void autoArrange();
     QList<Scene::PartId> selectedIds() const;
 
     Scene::BuildPlateScene* m_scene = nullptr;
     QUndoStack* m_undoStack = nullptr;
     QTreeWidget* m_tree = nullptr;
+    Config::BuildConfigOverrides m_copiedOverrides{};
+    bool m_hasCopiedOverrides = false;
     bool m_syncing = false;
     bool m_rebuildScheduled = false;
 };

@@ -4,6 +4,7 @@
 #include "../../core/scene/TransformMath.hpp"
 
 #include <QDoubleSpinBox>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -109,30 +110,20 @@ TransformInspectorWidget::TransformInspectorWidget(Scene::BuildPlateScene* scene
     actions->addWidget(resetButton);
     layout->addLayout(actions);
 
-    connect(dropButton, &QPushButton::clicked, this, [this]() {
-        const auto id = selectedId();
-        const auto* part = m_scene ? m_scene->part(id) : nullptr;
-        if (!part) return;
-        Scene::PartTransform next = part->transform;
-        next.zLift = 0.0;
-        applySingleTransform(m_scene->computeDroppedToPlateTransform(id, next), tr("Seat on Build Plate (Z=0)"));
-    });
-    connect(centerButton, &QPushButton::clicked, this, [this]() {
-        const auto id = selectedId();
-        const auto* part = m_scene ? m_scene->part(id) : nullptr;
-        if (part) {
-            applySingleTransform(m_scene->computeCenteredOnPlateTransform(id, part->transform), tr("Center on Plate"));
+    m_partParamsBtn = new QPushButton(tr("Edit Part DMLS Parameters..."), this);
+    m_partParamsBtn->setObjectName(QStringLiteral("primaryApplyBtn"));
+    m_partParamsBtn->setToolTip(
+        tr("Assign custom scan, contour, laser style, and support parameters to the selected part(s) (Ctrl+P)"));
+    layout->addWidget(m_partParamsBtn);
+    connect(m_partParamsBtn, &QPushButton::clicked, this, [this]() {
+        if (m_scene && !m_scene->selectedPartIds().isEmpty()) {
+            emit editPartParametersRequested(m_scene->selectedPartIds());
         }
     });
-    connect(resetButton, &QPushButton::clicked, this, [this]() {
-        const auto id = selectedId();
-        const auto* part = m_scene ? m_scene->part(id) : nullptr;
-        if (!part) return;
-        Scene::PartTransform next = part->transform;
-        next.rotationQuat = Scene::TransformMath::identityQuat();
-        next.zLift = std::max(0.0, part->worldBounds.minZ);
-        applySingleTransform(m_scene->computeDroppedToPlateTransform(id, next), tr("Reset Orientation"));
-    });
+
+    connect(dropButton, &QPushButton::clicked, this, &TransformInspectorWidget::seatSelectedOnPlate);
+    connect(centerButton, &QPushButton::clicked, this, &TransformInspectorWidget::centerSelectedOnPlate);
+    connect(resetButton, &QPushButton::clicked, this, &TransformInspectorWidget::resetSelectedOrientation);
 
     m_metrics = new QLabel(this);
     m_metrics->setWordWrap(true);
@@ -143,6 +134,8 @@ TransformInspectorWidget::TransformInspectorWidget(Scene::BuildPlateScene* scene
         connect(m_scene, &Scene::BuildPlateScene::selectionChanged, this, [this](const QList<int>&) { refresh(); });
         connect(m_scene, &Scene::BuildPlateScene::partTransformChanged, this, [this](int) { refresh(); });
         connect(m_scene, &Scene::BuildPlateScene::partSupportChanged, this, [this](int) { refresh(); });
+        connect(m_scene, &Scene::BuildPlateScene::partConfigChanged, this, [this](int) { refresh(); });
+        connect(m_scene, &Scene::BuildPlateScene::globalConfigChanged, this, &TransformInspectorWidget::refresh);
         connect(m_scene, &Scene::BuildPlateScene::partRemoved, this, [this](int) { refresh(); });
         connect(m_scene, &Scene::BuildPlateScene::sceneCleared, this, &TransformInspectorWidget::refresh);
         connect(m_scene, &Scene::BuildPlateScene::validationChanged, this, &TransformInspectorWidget::refresh);
@@ -159,11 +152,25 @@ Scene::PartId TransformInspectorWidget::selectedId() const {
 
 void TransformInspectorWidget::refresh() {
     m_refreshing = true;
+    const QList<Scene::PartId> selIds = m_scene ? m_scene->selectedPartIds() : QList<Scene::PartId>{};
     const Scene::PartId id = selectedId();
     const Scene::ScenePart* part = m_scene ? m_scene->part(id) : nullptr;
     const bool enabled = part != nullptr;
-    m_selectionHint->setText(enabled ? tr("Selected: %1 (ID #%2)").arg(part->name).arg(part->id)
-                                     : tr("Select one part to edit its build-plate XYZ & orientation."));
+    if (m_partParamsBtn) {
+        m_partParamsBtn->setEnabled(!selIds.isEmpty());
+        if (selIds.size() > 1) {
+            m_partParamsBtn->setText(tr("Edit Parameters for %1 Selected Parts...").arg(selIds.size()));
+        } else if (part && part->hasCustomConfig()) {
+            m_partParamsBtn->setText(tr("Part Parameters: Custom (%1 overrides)...").arg(part->customOverrideCount()));
+        } else {
+            m_partParamsBtn->setText(tr("Edit Part DMLS Parameters..."));
+        }
+    }
+    m_selectionHint->setText(enabled
+                                 ? tr("Selected: %1 (ID #%2)").arg(part->name).arg(part->id)
+                                 : (selIds.size() > 1
+                                        ? tr("%1 parts selected (batch parameter assignment ready).").arg(selIds.size())
+                                        : tr("Select one part to edit its build-plate XYZ & orientation.")));
     for (auto* control : m_position) control->setEnabled(enabled);
     for (auto* control : m_rotation) control->setEnabled(enabled);
 
@@ -216,11 +223,18 @@ void TransformInspectorWidget::refresh() {
             break;
         }
 
+        const QString cfgStatus = part->hasCustomConfig()
+                                      ? tr("Custom (%1 overrides -> %2)")
+                                            .arg(part->customOverrideCount())
+                                            .arg(QFileInfo(part->attachedConfigFilePath).fileName())
+                                      : tr("Global Baseline");
+
         m_metrics->setText(tr("World AABB: %1 x %2 x %3 mm\n"
                               "Z Span: [%4, %5] mm\n"
                               "Triangles: %6 | Vol: %7 cm^3\n"
-                              "Supports: %8\n"
-                              "Validation: %9")
+                              "Config: %8\n"
+                              "Supports: %9\n"
+                              "Validation: %10")
                                .arg(size[0], 0, 'f', 2)
                                .arg(size[1], 0, 'f', 2)
                                .arg(size[2], 0, 'f', 2)
@@ -228,6 +242,7 @@ void TransformInspectorWidget::refresh() {
                                .arg(part->worldBounds.maxZ, 0, 'f', 2)
                                .arg(part->triangleCount)
                                .arg(part->volumeMm3 / 1000.0, 0, 'f', 3)
+                               .arg(cfgStatus)
                                .arg(supStatus)
                                .arg(status));
     } else {
@@ -298,6 +313,37 @@ void TransformInspectorWidget::applyQuickRotation(int axis, double degrees) {
     next.rotationQuat = Scene::TransformMath::multiplyQuat(delta, next.rotationQuat);
     next = m_scene->computeWorldPositionTransform(id, next, prevCenter[0], prevCenter[1], preservedZ);
     applySingleTransform(next, tr("Rotate %1 deg").arg(degrees, 0, 'f', 0));
+}
+
+void TransformInspectorWidget::seatSelectedOnPlate() {
+    if (!m_scene) return;
+    const Scene::PartId id = selectedId();
+    const Scene::ScenePart* part = m_scene->part(id);
+    if (!part) return;
+    applySingleTransform(m_scene->computeDroppedToPlateTransform(id, part->transform),
+                         tr("Seat Part on Build Plate"));
+}
+
+void TransformInspectorWidget::centerSelectedOnPlate() {
+    if (!m_scene) return;
+    const Scene::PartId id = selectedId();
+    const Scene::ScenePart* part = m_scene->part(id);
+    if (!part) return;
+    applySingleTransform(m_scene->computeCenteredOnPlateTransform(id, part->transform),
+                         tr("Center Part on Build Plate"));
+}
+
+void TransformInspectorWidget::resetSelectedOrientation() {
+    if (!m_scene) return;
+    const Scene::PartId id = selectedId();
+    const Scene::ScenePart* part = m_scene->part(id);
+    if (!part) return;
+    Scene::PartTransform next = part->transform;
+    next.rotationQuat = Scene::Quat{};
+    next = m_scene->computeWorldPositionTransform(
+        id, next, part->worldBounds.center()[0], part->worldBounds.center()[1],
+        std::max(0.0, part->worldBounds.minZ));
+    applySingleTransform(next, tr("Reset Part Rotation"));
 }
 
 } // namespace Presentation

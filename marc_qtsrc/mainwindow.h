@@ -2,10 +2,7 @@
 #define MAINWINDOW_H
 
 #include <QMainWindow>
-#include <QGraphicsView>
-#include <QGraphicsScene>
-#include <QtSvg/QSvgRenderer>
-#include <QtSvgWidgets/QGraphicsSvgItem>
+#include <QDockWidget>
 #include <QFileDialog>
 #include <QSlider>
 #include <QTextEdit>
@@ -23,7 +20,6 @@
 #include <utility>
 #include <cstring>
 
-#include "LayerViewer.h"
 #include "MarcAPIInterface.h"
 #include "ConfigDialog.h"
 #include "MarcUtils.hpp"
@@ -31,14 +27,20 @@
 #include "OrientationOptimizerInterface.h"
 #include "OrientationOptimizer.h"
 #include "toDllFromDll.h"
+#include "../core/config/BuildConfig.hpp"
 #include "../core/config/BuildConfigSummary.hpp"
 #include "../infrastructure/MarcApiService.hpp"
 #include "../infrastructure/config/JsoncConfigReader.hpp"
 #include "../infrastructure/scene/BuildPlateScene.hpp"
 #include "../infrastructure/scene/SupportPreviewController.hpp"
 #include "../infrastructure/vtk/BuildPlateViewport.hpp"
+#include "../presentation/widgets/GlobalSettingsDialog.hpp"
+#include "../presentation/widgets/LayerPreviewWindow.hpp"
+#include "../presentation/widgets/PartConfigDialog.hpp"
 #include "../presentation/widgets/SceneObjectListWidget.hpp"
 #include "../presentation/widgets/TransformInspectorWidget.hpp"
+#include "../presentation/widgets/IndustrialRibbonBar.hpp"
+#include "../presentation/theme/ThemeManager.hpp"
 #include "../presentation/commands/SceneCommands.hpp"
 
 class QCheckBox;
@@ -67,6 +69,7 @@ private slots:
     void onShowHatchesButtonClicked();
     void onSliceButtonClicked();
     void onGenerateSupportsButtonClicked();
+    void openPartParametersDialog(const QList<int>& partIds);
 
     // File operations
     void onLoadSTLModelsRequested();
@@ -80,6 +83,10 @@ private slots:
 private:
     // ==================== UI Components ====================
     Ui::MainWindow *ui = nullptr;
+    MarcSLM::Presentation::IndustrialRibbonBar *m_ribbon = nullptr;
+    QDockWidget *m_modelsDock = nullptr;
+    QDockWidget *m_inspectorDock = nullptr;
+    QDockWidget *m_logDock = nullptr;
 
     // Ribbon bar controls
     QPushButton *btnMenu = nullptr;
@@ -120,12 +127,11 @@ private:
     QLabel *m_sceneStatusLabel = nullptr;
     QPointer<QThread> m_sliceThread;
 
-    // Dialogs
+    // Dialogs & modeless inspectors
     ConfigDialog *configDialog = nullptr;
-
-    // Graphics scene (for SVG layers)
-    QGraphicsScene *scene = nullptr;
-    QSlider *layerSlider = nullptr;
+    MarcSLM::Presentation::GlobalSettingsDialog *m_globalSettingsDialog = nullptr;
+    MarcSLM::Presentation::PartConfigDialog *m_partConfigDialog = nullptr;
+    QPointer<MarcSLM::Presentation::LayerPreviewWindow> m_layerPreviewWindow;
 
     // ==================== State & Configuration ====================
     bool isSidebarCollapsed = false;
@@ -153,19 +159,18 @@ private:
     void updateSidebarStatistics();
     void updateProgressDisplay(const QString& message, int percent);
 
-    // ==================== SVG Layer Viewer ====================
-    void loadSvgIntoScene(const QString& filePath);
-    void onLayerSliderValueChanged(int layerNumber);
-    void loadLayerIntoScene(QGraphicsScene *scene, int layerNumber);
-    void displayLayerViewerWindow();
-
     // ==================== Model & Slicing Operations ====================
     void importModelFiles(const QStringList& paths);
+    void applyAndActivateGlobalConfig(const QString& configFilePath, const MarcSLM::Config::BuildConfig& config);
+    bool ensureActiveGlobalConfigOnDisk();
     bool buildSliceJobRequest(MarcSLM::Infrastructure::MarcJobRequest& outRequest);
     void logSliceJobPlacementSummary(const MarcSLM::Infrastructure::MarcJobRequest& request);
 
     // ==================== Utilities ====================
     void orientationOptimization();
+    void restoreWorkspaceState();
+    void saveWorkspaceState();
+    void applyApplicationTheme();
 };
 
 #endif // MAINWINDOW_H

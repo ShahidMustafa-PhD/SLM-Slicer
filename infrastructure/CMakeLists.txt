@@ -13,10 +13,12 @@ add_library(MarcInfrastructure STATIC
     vtk/TransformGizmoManager.cpp
     vtk/BuildPlateInteractorStyle.cpp
     vtk/BuildPlateViewport.cpp
+    vtk/LayerWireframeViewport.cpp
     scene/BuildPlateScene.hpp
     scene/SupportPreviewController.hpp
     vtk/BuildPlateInteractorStyle.hpp
     vtk/BuildPlateViewport.hpp
+    vtk/LayerWireframeViewport.hpp
 )
 
 target_link_libraries(MarcInfrastructure PUBLIC
@@ -95,6 +97,7 @@ if(MSVC)
         vtk/TransformGizmoManager.cpp
         vtk/BuildPlateInteractorStyle.cpp
         vtk/BuildPlateViewport.cpp
+        vtk/LayerWireframeViewport.cpp
         PROPERTIES COMPILE_OPTIONS "/W4"
     )
 endif()

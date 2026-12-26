@@ -6,6 +6,10 @@ add_library(MarcCore STATIC
     domain/BuildPlate.cpp
     scene/TransformMath.cpp
     config/JsoncStripper.cpp
+    config/BuildConfigSchema.cpp
+    config/BuildConfig.cpp
+    svg/SvgLayerParser.cpp
+    svg/OuterPerimeterExtractor.cpp
     
     # Application layer
     application/usecases/AddModelUseCase.cpp
@@ -22,6 +26,10 @@ if(MSVC)
     set_source_files_properties(
         scene/TransformMath.cpp
         config/JsoncStripper.cpp
+        config/BuildConfigSchema.cpp
+        config/BuildConfig.cpp
+        svg/SvgLayerParser.cpp
+        svg/OuterPerimeterExtractor.cpp
         PROPERTIES COMPILE_OPTIONS "/W4"
     )
 endif()

@@ -5,6 +5,23 @@ add_library(MarcPresentation STATIC
     ModelListWidget.cpp
     PropertiesPanel.cpp
     commands/SceneCommands.cpp
+    theme/ThemeManager.cpp
+    theme/ThemeManager.hpp
+    widgets/IndustrialRibbonBar.cpp
+    widgets/IndustrialRibbonBar.hpp
+    resources/ribbon_icons.qrc
+    widgets/ConfigParameterFormWidget.cpp
+    widgets/ConfigParameterFormWidget.hpp
+    widgets/GlobalSettingsDialog.cpp
+    widgets/GlobalSettingsDialog.hpp
+    widgets/PartConfigDialog.cpp
+    widgets/PartConfigDialog.hpp
+    widgets/LaserScanStylesWidget.cpp
+    widgets/LaserScanStylesWidget.hpp
+    widgets/SvgVectorCanvasWidget.cpp
+    widgets/SvgVectorCanvasWidget.hpp
+    widgets/LayerPreviewWindow.cpp
+    widgets/LayerPreviewWindow.hpp
     widgets/SceneObjectListWidget.cpp
     widgets/TransformInspectorWidget.cpp
     widgets/SceneObjectListWidget.hpp
@@ -15,7 +32,9 @@ target_link_libraries(MarcPresentation PUBLIC
     MarcCore
     MarcInfrastructure
     Qt6::Core
+    Qt6::Gui
     Qt6::Widgets
+    Qt6::Svg
 )
 
 target_include_directories(MarcPresentation PUBLIC
@@ -37,6 +56,12 @@ if(MSVC)
     )
     set_source_files_properties(
         commands/SceneCommands.cpp
+        widgets/ConfigParameterFormWidget.cpp
+        widgets/GlobalSettingsDialog.cpp
+        widgets/PartConfigDialog.cpp
+        widgets/LaserScanStylesWidget.cpp
+        widgets/SvgVectorCanvasWidget.cpp
+        widgets/LayerPreviewWindow.cpp
         widgets/SceneObjectListWidget.cpp
         widgets/TransformInspectorWidget.cpp
         PROPERTIES COMPILE_OPTIONS "/W4"

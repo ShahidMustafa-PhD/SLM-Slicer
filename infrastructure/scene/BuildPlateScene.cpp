@@ -1,7 +1,10 @@
 #include "BuildPlateScene.hpp"
+#include "../config/JsoncConfigReader.hpp"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 
 #include <vtkMassProperties.h>
 #include <vtkPoints.h>
@@ -31,6 +34,51 @@ void BuildPlateScene::setBuildVolume(double radiusMm, double heightMm) {
     m_maxBuildHeight = heightMm;
     recomputeValidation();
     emit buildVolumeChanged(m_plateRadius, m_maxBuildHeight);
+}
+
+void BuildPlateScene::setGlobalConfig(const Config::BuildConfig& cfg) {
+    if (m_globalConfig.equals(cfg)) {
+        return;
+    }
+    m_globalConfig = cfg;
+    refreshAllPartConfigFiles();
+    emit globalConfigChanged();
+}
+
+QString BuildPlateScene::activeModelDirectory() const {
+    for (PartId id : m_partOrder) {
+        const ScenePart* p = part(id);
+        if (p && !p->sourceFilePath.isEmpty()) {
+            const QFileInfo fi(p->sourceFilePath);
+            if (fi.dir().exists()) {
+                return fi.absolutePath();
+            }
+        }
+    }
+    return m_lastModelDirectory;
+}
+
+void BuildPlateScene::setLastModelDirectory(const QString& dirPath) {
+    if (!dirPath.isEmpty() && QDir(dirPath).exists()) {
+        m_lastModelDirectory = QDir(dirPath).absolutePath();
+    }
+}
+
+QString BuildPlateScene::computePartConfigPath(const ScenePart& partRef) const {
+    QString baseDir = QFileInfo(partRef.sourceFilePath).absolutePath();
+    if (baseDir.isEmpty() || !QDir(baseDir).exists()) {
+        baseDir = activeModelDirectory();
+    }
+    if (baseDir.isEmpty()) {
+        baseDir = QDir::currentPath();
+    }
+
+    QString cleanName = partRef.name.trimmed();
+    cleanName.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_\\-]+")), QStringLiteral("_"));
+    if (cleanName.isEmpty()) {
+        cleanName = QStringLiteral("model");
+    }
+    return QDir(baseDir).filePath(QString("%1_part%2_config.json").arg(cleanName).arg(partRef.id));
 }
 
 int BuildPlateScene::visiblePartCount() const noexcept {
@@ -93,6 +141,7 @@ bool BuildPlateScene::loadMeshFile(const QString& filePath, PartSnapshot& outSna
     outSnapshot = PartSnapshot{};
     outSnapshot.name = info.completeBaseName();
     outSnapshot.sourceFilePath = info.absoluteFilePath();
+    m_lastModelDirectory = info.absolutePath();
     outSnapshot.mesh = cleanMesh;
     outSnapshot.rawBounds = Aabb3{b[0], b[1], b[2], b[3], b[4], b[5]};
     outSnapshot.triangleCount = static_cast<std::uint64_t>(cleanMesh->GetNumberOfPolys());
@@ -155,6 +204,8 @@ PartId BuildPlateScene::insertPartFromSnapshot(const PartSnapshot& snapshot, boo
     partPtr->transform = snapshot.transform;
     partPtr->transform.rotationQuat = TransformMath::normalizeQuat(partPtr->transform.rotationQuat);
     partPtr->visible = snapshot.visible;
+    partPtr->configOverrides = snapshot.configOverrides;
+    Config::BuildConfig::sanitizeOverrides(partPtr->configOverrides, nullptr);
 
     const Mat4 M = TransformMath::toWorldMatrix(partPtr->transform, partPtr->rawBounds.center());
     partPtr->worldBounds = computeExactWorldBounds(partPtr->mesh, partPtr->rawBounds, M);
@@ -162,6 +213,11 @@ PartId BuildPlateScene::insertPartFromSnapshot(const PartSnapshot& snapshot, boo
 
     m_parts[id] = std::move(partPtr);
     m_partOrder.push_back(id);
+
+    if (m_parts[id]->hasCustomConfig()) {
+        QString cfgPath, cfgErr;
+        materializePartConfigFile(id, cfgPath, cfgErr);
+    }
 
     recomputeValidation();
     emit partAdded(id);
@@ -176,6 +232,10 @@ bool BuildPlateScene::removePart(PartId id) {
     auto it = m_parts.find(id);
     if (it == m_parts.end()) {
         return false;
+    }
+
+    if (it->second && !it->second->attachedConfigFilePath.isEmpty()) {
+        QFile::remove(it->second->attachedConfigFilePath);
     }
 
     const bool wasSelected = m_selectedIds.remove(id);
@@ -195,6 +255,11 @@ bool BuildPlateScene::removePart(PartId id) {
 void BuildPlateScene::clearAllParts() {
     if (m_parts.empty()) {
         return;
+    }
+    for (const auto& kv : m_parts) {
+        if (kv.second && !kv.second->attachedConfigFilePath.isEmpty()) {
+            QFile::remove(kv.second->attachedConfigFilePath);
+        }
     }
     m_selectedIds.clear();
     m_selectedOrder.clear();
@@ -238,6 +303,7 @@ PartSnapshot BuildPlateScene::snapshotPart(PartId id) const {
     snap.volumeMm3 = p->volumeMm3;
     snap.transform = p->transform;
     snap.visible = p->visible;
+    snap.configOverrides = p->configOverrides;
     return snap;
 }
 
@@ -508,6 +574,93 @@ bool BuildPlateScene::clearPartSupports(PartId id) {
 void BuildPlateScene::clearAllSupports() {
     for (PartId id : m_partOrder) {
         clearPartSupports(id);
+    }
+}
+
+bool BuildPlateScene::materializePartConfigFile(PartId id, QString& outFilePath, QString& outError) {
+    auto it = m_parts.find(id);
+    if (it == m_parts.end() || !it->second) {
+        outError = QStringLiteral("Part not found.");
+        return false;
+    }
+    ScenePart& p = *it->second;
+    if (p.configOverrides.empty()) {
+        if (!p.attachedConfigFilePath.isEmpty()) {
+            QFile::remove(p.attachedConfigFilePath);
+            p.attachedConfigFilePath.clear();
+        }
+        outFilePath.clear();
+        return true;
+    }
+
+    const Config::BuildConfig effective = Config::BuildConfig::resolveForPart(m_globalConfig, p.configOverrides);
+    const QString targetPath = p.attachedConfigFilePath.isEmpty()
+                                   ? computePartConfigPath(p)
+                                   : p.attachedConfigFilePath;
+    const QString header = QString("MarcSLM Per-Part Configuration for '%1' (Part ID #%2, %3 override%4)")
+                               .arg(p.name)
+                               .arg(p.id)
+                               .arg(p.configOverrides.size())
+                               .arg(p.configOverrides.size() == 1 ? "" : "s");
+
+    if (!Infrastructure::JsoncConfigReader::writeBuildConfigJsonc(
+            targetPath, effective, header, &p.configOverrides, outError)) {
+        return false;
+    }
+
+    p.attachedConfigFilePath = targetPath;
+    outFilePath = targetPath;
+    return true;
+}
+
+bool BuildPlateScene::setPartConfigOverrides(PartId id, Config::BuildConfigOverrides overrides) {
+    auto it = m_parts.find(id);
+    if (it == m_parts.end() || !it->second) {
+        return false;
+    }
+    ScenePart& p = *it->second;
+
+    Config::BuildConfig::sanitizeOverrides(overrides, &m_globalConfig);
+    if (p.configOverrides == overrides) {
+        return false;
+    }
+
+    p.configOverrides = std::move(overrides);
+    ++p.transformEpoch;
+
+    QString writtenPath;
+    QString writeErr;
+    if (!materializePartConfigFile(id, writtenPath, writeErr)) {
+        emit logMessage(QString("-Warning: Failed to save per-part config JSONC for '%1': %2")
+                            .arg(p.name, writeErr));
+    }
+
+    if (p.support.mesh != nullptr && p.support.state != PartSupportState::Stale) {
+        p.support.state = PartSupportState::Stale;
+        emit partSupportChanged(id);
+    }
+
+    emit partConfigChanged(id);
+    return true;
+}
+
+void BuildPlateScene::refreshAllPartConfigFiles() {
+    for (PartId id : m_partOrder) {
+        auto it = m_parts.find(id);
+        if (!it->second || !it->second->hasCustomConfig()) {
+            continue;
+        }
+        ++it->second->transformEpoch;
+        QString outPath, outErr;
+        if (!materializePartConfigFile(id, outPath, outErr)) {
+            emit logMessage(QString("-Warning: Failed to refresh per-part config for '%1': %2")
+                                .arg(it->second->name, outErr));
+        }
+        if (it->second->support.mesh != nullptr && it->second->support.state != PartSupportState::Stale) {
+            it->second->support.state = PartSupportState::Stale;
+            emit partSupportChanged(id);
+        }
+        emit partConfigChanged(id);
     }
 }
 
@@ -885,17 +1038,40 @@ std::vector<Infrastructure::MarcJobModelSpec> BuildPlateScene::createMarcJobSnap
             effectiveStl = stagedFile;
         }
 
+        QString partBuildCfg = effectiveBuildCfg;
+        bool hasCustomCfg = false;
+        if (p->hasCustomConfig()) {
+            QString materializedPath;
+            QString matErr;
+            if (!const_cast<BuildPlateScene*>(this)->materializePartConfigFile(p->id, materializedPath, matErr)) {
+                outError = QString("Failed to write per-part config JSONC for '%1': %2").arg(p->name, matErr);
+                return {};
+            }
+            partBuildCfg = QDir::toNativeSeparators(materializedPath);
+            if (static_cast<std::size_t>(partBuildCfg.toUtf8().size()) > maxPathLen) {
+                outError = QString("Per-part config path exceeds %1-byte V2 DLL buffer limit: %2")
+                               .arg(maxPathLen)
+                               .arg(partBuildCfg);
+                return {};
+            }
+            hasCustomCfg = true;
+        }
+
+        const bool unifiedStyles =
+            (QDir::cleanPath(stylesConfigPath).compare(QDir::cleanPath(buildConfigPath), Qt::CaseInsensitive) == 0);
+
         Infrastructure::MarcJobModelSpec spec;
         spec.partId = static_cast<std::int32_t>(p->id);
         spec.transformEpoch = p->transformEpoch;
         spec.partName = p->name;
         spec.originalStem = srcInfo.completeBaseName();
         spec.effectiveStlPath = effectiveStl;
-        spec.buildConfigPath = effectiveBuildCfg;
-        spec.stylesConfigPath = effectiveStylesCfg;
+        spec.buildConfigPath = partBuildCfg;
+        spec.stylesConfigPath = (hasCustomCfg && unifiedStyles) ? partBuildCfg : effectiveStylesCfg;
         spec.expectedWorldBounds = p->worldBounds;
         spec.explicitPlacement = explicitParams;
         spec.generateSupports = true;
+        spec.hasPerPartConfig = hasCustomCfg;
 
         snapshot.push_back(std::move(spec));
     }

@@ -32,6 +32,8 @@ SupportPreviewController::SupportPreviewController(Scene::BuildPlateScene* scene
     if (m_scene) {
         connect(m_scene, &Scene::BuildPlateScene::partTransformChanged,
                 this, &SupportPreviewController::onPartTransformMutated);
+        connect(m_scene, &Scene::BuildPlateScene::partConfigChanged,
+                this, &SupportPreviewController::onPartTransformMutated);
         connect(m_scene, &Scene::BuildPlateScene::partRemoved, this, [this](int) {
             ++m_generation;
             if (m_scene && m_scene->isEmpty() && m_workerThread && m_apiService) {
@@ -70,6 +72,17 @@ void SupportPreviewController::cancelAndWait() {
         }
         delete thread;
         emit busyChanged(false);
+    }
+}
+
+void SupportPreviewController::requestCancel() {
+    m_debounceTimer.stop();
+    m_hasQueuedRerun = false;
+    m_queuedTargetPartId = -1;
+    m_queuedExplicitAction = false;
+    ++m_generation;
+    if (m_apiService) {
+        m_apiService->cancelActiveOperation();
     }
 }
 
@@ -219,6 +232,19 @@ void SupportPreviewController::requestSupportPreview(int targetPartId, bool expl
         emit logMessage(QString("-%1").arg(err));
         emit previewFinished(false, err);
         return;
+    }
+
+    // For parts carrying custom per-part JSONC configs, ensure their preview copy also enables
+    // 3D support mesh export while preserving 100% of that part's custom overrides.
+    for (auto& m : models) {
+        if (m.hasPerPartConfig && !m.buildConfigPath.isEmpty()) {
+            const QString previewPartCfg = QDir(jobRoot).filePath(QString("preview_p%1_cfg.json").arg(m.partId));
+            QString partCfgErr;
+            if (JsoncConfigReader::writePreviewConfigOverride(m.buildConfigPath, previewPartCfg, partCfgErr)) {
+                m.buildConfigPath = QDir::toNativeSeparators(previewPartCfg);
+                m.stylesConfigPath = m.buildConfigPath;
+            }
+        }
     }
 
     // Clear previous support geometry on target part(s) before regenerating so stale meshes never linger

@@ -1,6 +1,7 @@
 #ifndef MARCSLM_INFRASTRUCTURE_SCENE_SCENEPART_HPP
 #define MARCSLM_INFRASTRUCTURE_SCENE_SCENEPART_HPP
 
+#include "../../core/config/BuildConfig.hpp"
 #include "../../core/scene/PartTransform.hpp"
 #include "../../marc_qtsrc/MarcAPIInterface.h"
 
@@ -59,11 +60,19 @@ struct ScenePart {
     PartValidationFlags validation{};
 
     PartSupportData support{};
+
+    // Per-part DMLS experimental parameter overrides (excluding GlobalLocked keys)
+    Config::BuildConfigOverrides configOverrides{};
+    QString attachedConfigFilePath;
+
+    bool hasCustomConfig() const noexcept { return !configOverrides.empty(); }
+    int customOverrideCount() const noexcept { return static_cast<int>(configOverrides.size()); }
 };
 
 /**
  * @brief Self-contained snapshot entry for Undo/Redo part restoration (Rule of Zero value type).
- * Note: Duplicates start with clean support state so misaligned supports are never copied.
+ * Note: Duplicates clone `configOverrides` into an independent per-part JSONC file,
+ * while starting with clean support state so misaligned supports are never copied.
  */
 struct PartSnapshot {
     PartId id = 0;
@@ -75,6 +84,7 @@ struct PartSnapshot {
     double volumeMm3 = 0.0;
     PartTransform transform{};
     bool visible = true;
+    Config::BuildConfigOverrides configOverrides{};
 };
 
 } // namespace Scene

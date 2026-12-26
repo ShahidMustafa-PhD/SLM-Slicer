@@ -31,10 +31,10 @@ typedef int MarcErrorCode;
 #define MARC_E_OUT_OF_BOUNDS    0x80070058
 
 // ============================================================================
-// ABI Versioning & Buffer Constants (V2 Additive Contract)
+// ABI Versioning & Buffer Constants (V2.1 Additive Contract)
 // ============================================================================
 #define MARC_API_ABI_VERSION_MAJOR 2u
-#define MARC_API_ABI_VERSION_MINOR 0u
+#define MARC_API_ABI_VERSION_MINOR 1u
 #define MARC_API_ABI_VERSION       ((MARC_API_ABI_VERSION_MAJOR << 16) | MARC_API_ABI_VERSION_MINOR)
 
 #define MARC_MAX_PATH_LEN          512u
@@ -136,10 +136,11 @@ typedef enum MarcCoordinateFrame {
 } MarcCoordinateFrame;
 
 typedef enum MarcModelFlags {
-    MARC_MODEL_FLAG_NONE             = 0u,
-    MARC_MODEL_FLAG_EXPLICIT_XYZ     = (1u << 0), // Honor xpos/ypos/zpos for this model
-    MARC_MODEL_FLAG_OVERRIDE_ANCHORS = (1u << 1), // Ignore JSON "anchors"; zpos is exact world minZ
-    MARC_MODEL_FLAG_GENERATE_SUPPORT = (1u << 2)  // Generate 3D support structure for this model
+    MARC_MODEL_FLAG_NONE                = 0u,
+    MARC_MODEL_FLAG_EXPLICIT_XYZ        = (1u << 0), // Honor xpos/ypos/zpos for this model
+    MARC_MODEL_FLAG_OVERRIDE_ANCHORS    = (1u << 1), // Ignore legacy JSON "anchors"; zpos is exact world minZ
+    MARC_MODEL_FLAG_GENERATE_SUPPORT    = (1u << 2), // Generate 3D support structure for this model
+    MARC_MODEL_FLAG_HAS_PER_PART_CONFIG = (1u << 3)  // Apply MarcModelSpecV2::buildconfig JSONC overrides to this model
 } MarcModelFlags;
 
 /**

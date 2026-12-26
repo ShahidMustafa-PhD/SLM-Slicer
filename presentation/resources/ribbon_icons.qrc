@@ -1,0 +1,31 @@
+<RCC>
+    <qresource prefix="/ribbon">
+        <file>icons/add_stl.svg</file>
+        <file>icons/auto_arrange.svg</file>
+        <file>icons/seat_plate.svg</file>
+        <file>icons/center_xy.svg</file>
+        <file>icons/layer_preview.svg</file>
+        <file>icons/open_folder.svg</file>
+        <file>icons/mode_select.svg</file>
+        <file>icons/mode_move.svg</file>
+        <file>icons/mode_rotate.svg</file>
+        <file>icons/mode_layflat.svg</file>
+        <file>icons/undo.svg</file>
+        <file>icons/redo.svg</file>
+        <file>icons/duplicate.svg</file>
+        <file>icons/slice_hero.svg</file>
+        <file>icons/laser_styles.svg</file>
+        <file>icons/supports_generate.svg</file>
+        <file>icons/supports_toggle.svg</file>
+        <file>icons/settings_global.svg</file>
+        <file>icons/part_params.svg</file>
+        <file>icons/config_load.svg</file>
+        <file>icons/panel_dock.svg</file>
+        <file>icons/delete.svg</file>
+        <file>icons/cancel_stop.svg</file>
+        <file>icons/cam_iso.svg</file>
+        <file>icons/cam_fit.svg</file>
+        <file>icons/theme_toggle.svg</file>
+        <file>icons/select_all.svg</file>
+    </qresource>
+</RCC>

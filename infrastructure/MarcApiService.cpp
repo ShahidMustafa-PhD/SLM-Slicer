@@ -179,6 +179,9 @@ std::vector<MarcModelSpecV2> buildV2ModelSpecs(const MarcJobRequest& request) {
         if (m.generateSupports) {
             s.flags |= MARC_MODEL_FLAG_GENERATE_SUPPORT;
         }
+        if (m.hasPerPartConfig) {
+            s.flags |= MARC_MODEL_FLAG_HAS_PER_PART_CONFIG;
+        }
     }
     return specs;
 }

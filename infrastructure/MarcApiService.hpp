@@ -46,6 +46,7 @@ struct MarcJobModelSpec {
     Scene::Aabb3 expectedWorldBounds{};
     Scene::ExplicitPlacementParams explicitPlacement{}; // V2 rotated-AABB world coords
     bool generateSupports = true;
+    bool hasPerPartConfig = false;                      // Sets MARC_MODEL_FLAG_HAS_PER_PART_CONFIG
 };
 
 struct MarcJobRequest {

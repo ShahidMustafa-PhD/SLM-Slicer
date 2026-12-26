@@ -1,7 +1,6 @@
 #include "mainwindow.h"
-#include "ui_mainwindow.h"
-
 #include <QAction>
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDebug>
@@ -22,6 +21,10 @@
 #include <QThread>
 #include <QUndoStack>
 #include <QVBoxLayout>
+#include <QSettings>
+#include <QCoreApplication>
+#include <QDesktopServices>
+#include <QUrl>
 
 #include "../core/scene/TransformMath.hpp"
 
@@ -35,13 +38,13 @@ MainWindow::MainWindow(QWidget *parent)
     , m_undoStack(new QUndoStack(this))
     , m_apiService(std::make_unique<MarcSLM::Infrastructure::MarcApiService>())
     , m_supportController(new MarcSLM::Infrastructure::SupportPreviewController(m_scene, m_apiService.get(), this))
-    , scene(new QGraphicsScene(this))
 {
     QWidget *central = new QWidget(this);
     this->setCentralWidget(central);
 
     this->setupUserInterface(central);
     this->updateSidebarStatistics();
+    restoreWorkspaceState();
 }
 
 MainWindow::~MainWindow()
@@ -62,10 +65,7 @@ MainWindow::~MainWindow()
         delete thread;
     }
     m_sliceStagingDir.reset();
-    if (ui) {
-        delete ui;
-        ui = nullptr;
-    }
+    saveWorkspaceState();
 }
 
 // ============================================================================
@@ -79,56 +79,70 @@ void MainWindow::setupUserInterface(QWidget *centralWidget)
         setCentralWidget(centralWidget);
     }
 
-    centralWidget->setStyleSheet(
-        "QMainWindow, QWidget {"
-        "  background-color: #FFFFFF;"
-        "}"
-        "QLabel {"
-        "  color: #2C3E50;"
-        "}"
-        "QTextEdit {"
-        "  border: 1px solid #ECF0F1;"
-        "  border-radius: 4px;"
-        "  padding: 4px;"
-        "}"
-    );
-
     QVBoxLayout *mainLayout = new QVBoxLayout(centralWidget);
     mainLayout->setContentsMargins(0, 0, 0, 0);
     mainLayout->setSpacing(0);
 
-    createRibbonBar(mainLayout, centralWidget);
+    m_ribbon = new MarcSLM::Presentation::IndustrialRibbonBar(this);
+    mainLayout->addWidget(m_ribbon, 0);
 
-    QWidget *horizontalContainer = new QWidget(centralWidget);
-    QHBoxLayout *horizontalLayout = new QHBoxLayout(horizontalContainer);
-    horizontalLayout->setContentsMargins(0, 0, 0, 0);
-    horizontalLayout->setSpacing(0);
+    m_viewport = new MarcSLM::Infrastructure::BuildPlateViewport(m_scene, m_undoStack, centralWidget);
+    m_viewport->setObjectName(QStringLiteral("buildPlateViewport"));
+    mainLayout->addWidget(m_viewport, 1);
 
-    createLeftSidebar(centralWidget, horizontalLayout);
-    createContentArea(centralWidget, horizontalLayout);
-    createRightSidebar(centralWidget, horizontalLayout);
+    m_modelsDock = new QDockWidget(tr("Build Plate Objects"), this);
+    m_modelsDock->setObjectName(QStringLiteral("modelsDock"));
+    m_modelsDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    m_objectList = new MarcSLM::Presentation::SceneObjectListWidget(m_scene, m_undoStack, m_modelsDock);
+    m_modelsDock->setWidget(m_objectList);
+    addDockWidget(Qt::LeftDockWidgetArea, m_modelsDock);
 
-    mainLayout->addWidget(horizontalContainer);
+    m_inspectorDock = new QDockWidget(tr("XYZ & Orientation Inspector"), this);
+    m_inspectorDock->setObjectName(QStringLiteral("inspectorDock"));
+    m_inspectorDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    m_transformInspector = new MarcSLM::Presentation::TransformInspectorWidget(m_scene, m_undoStack, m_inspectorDock);
+    m_inspectorDock->setWidget(m_transformInspector);
+    addDockWidget(Qt::RightDockWidgetArea, m_inspectorDock);
+
+    m_logDock = new QDockWidget(tr("Operation Log"), this);
+    m_logDock->setObjectName(QStringLiteral("logDock"));
+    m_logDock->setAllowedAreas(Qt::BottomDockWidgetArea | Qt::TopDockWidgetArea);
+    textEdit = new QTextEdit(m_logDock);
+    textEdit->setObjectName(QStringLiteral("consoleLogEdit"));
+    textEdit->setReadOnly(true);
+    textEdit->append(tr("[OK] MarcSLM Console Ready"));
+    m_logDock->setWidget(textEdit);
+    addDockWidget(Qt::BottomDockWidgetArea, m_logDock);
+
+    auto *status = statusBar();
+    m_configStatusLabel = new QLabel(tr("Config: Not Set"), status);
+    m_configStatusLabel->setObjectName(QStringLiteral("statusPill"));
+    m_dllAbiStatusLabel = new QLabel(tr("ABI: checking"), status);
+    m_dllAbiStatusLabel->setObjectName(QStringLiteral("statusPill"));
+    m_modelCountLabel = new QLabel(tr("Build Plate: 0 parts"), status);
+    m_modelCountLabel->setObjectName(QStringLiteral("statusPill"));
+    m_coordLabel = new QLabel(tr("X 0.00  Y 0.00  Z 0.00"), status);
+    m_coordLabel->setObjectName(QStringLiteral("statusCoordPill"));
+    progressBar = new QProgressBar(status);
+    progressBar->setObjectName(QStringLiteral("statusProgress"));
+    progressBar->setRange(0, 100);
+    progressBar->setVisible(false);
+    status->addPermanentWidget(m_configStatusLabel);
+    status->addPermanentWidget(m_dllAbiStatusLabel);
+    status->addPermanentWidget(m_modelCountLabel);
+    status->addPermanentWidget(progressBar);
+    status->addPermanentWidget(m_coordLabel);
 
     connectSignalsAndSlots();
-    applyStylesheets();
+    applyApplicationTheme();
 
     this->setWindowTitle("MarcSLM - Professional 3D Model Slicer");
     this->setWindowIcon(QIcon(":/icons/app_icon.png"));
 
-    statusBar()->setStyleSheet(
-        "QStatusBar {"
-        "  background-color: #F5F6FA;"
-        "  border-top: 1px solid #ECF0F1;"
-        "  color: #7F8C8D;"
-        "  font-size: 11px;"
-        "  padding: 4px 8px;"
-        "}"
-    );
     statusBar()->showMessage("Ready");
 
     resize(1460, 920);
-    setMinimumSize(1240, 800);
+    setMinimumSize(1024, 680);
 }
 
 void MainWindow::createRibbonBar(QVBoxLayout *mainLayout, QWidget *centralWidget)
@@ -343,6 +357,8 @@ void MainWindow::createLeftSidebar(QWidget *centralWidget, QHBoxLayout *horizont
                     m_supportController->loadSupportStlForPart(partId, stlPath);
                 }
             });
+    connect(m_objectList, &MarcSLM::Presentation::SceneObjectListWidget::editPartParametersRequested,
+            this, &MainWindow::openPartParametersDialog);
     modelListLayout->addWidget(m_objectList);
     modelListContainer->setLayout(modelListLayout);
     leftSidebarLayout->addWidget(modelListContainer, 1);
@@ -643,7 +659,9 @@ void MainWindow::createRightSidebar(QWidget *centralWidget, QHBoxLayout *horizon
     rightSidebarLayout->addWidget(transformLabel);
     m_transformInspector = new MarcSLM::Presentation::TransformInspectorWidget(
         m_scene, m_undoStack, rightSidebar);
-    m_transformInspector->setMaximumHeight(440);
+    m_transformInspector->setMaximumHeight(470);
+    connect(m_transformInspector, &MarcSLM::Presentation::TransformInspectorWidget::editPartParametersRequested,
+            this, &MainWindow::openPartParametersDialog);
     rightSidebarLayout->addWidget(m_transformInspector);
 
     QLabel *consoleLabel = new QLabel("OPERATION LOG", rightSidebar);
@@ -736,6 +754,124 @@ void MainWindow::createRightSidebar(QWidget *centralWidget, QHBoxLayout *horizon
 
 void MainWindow::connectSignalsAndSlots()
 {
+    if (m_ribbon) {
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::addModelsRequested,
+                this, &MainWindow::onLoadSTLModelsRequested);
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::loadConfigJsonRequested,
+                this, &MainWindow::onLoadBuildConfigurationRequested);
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::clearBuildPlateRequested,
+                this, [this]() {
+                    if (!m_scene || !m_undoStack || m_scene->isEmpty()) return;
+                    if (QMessageBox::question(this, tr("Clear Build Plate"),
+                                              tr("Remove all %1 parts from the build plate? This can be undone.")
+                                                  .arg(m_scene->partCount())) != QMessageBox::Yes) return;
+                    QList<int> ids;
+                    for (const auto *part : m_scene->allPartsOrdered()) if (part) ids.append(part->id);
+                    m_undoStack->push(new MarcSLM::Presentation::RemovePartsCommand(m_scene, ids));
+                });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::openGlobalSettingsRequested,
+                this, [this](int tabIndex) {
+                    onSettingsButtonClicked();
+                    if (m_globalSettingsDialog) {
+                        m_globalSettingsDialog->openWithContext(
+                            m_scene ? m_scene->globalConfig() : MarcSLM::Config::BuildConfig{},
+                            buildConfigFilePath.empty() ? QString() : QString::fromStdWString(buildConfigFilePath.wstring()),
+                            m_scene ? m_scene->activeModelDirectory() : QString(), tabIndex);
+                    }
+                });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::exitRequested,
+                this, &QWidget::close);
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::sliceRequested,
+                this, &MainWindow::onSliceButtonClicked);
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::generateSupportsRequested,
+                this, &MainWindow::onGenerateSupportsButtonClicked);
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::layerPreviewRequested,
+                this, &MainWindow::onLayerViewerRequested);
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::openOutputFolderRequested,
+                this, [this]() {
+                    const QString output = QCoreApplication::applicationDirPath() + QStringLiteral("/OutPut");
+                    QDir().mkpath(output);
+                    QDesktopServices::openUrl(QUrl::fromLocalFile(output));
+                });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::autoUpdateSupportsToggled,
+                m_supportController, &MarcSLM::Infrastructure::SupportPreviewController::setAutoUpdateEnabled);
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::supportsVisibilityToggled,
+                this, [this](bool visible) { if (m_viewport) m_viewport->setGlobalSupportsVisible(visible); });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::supportDisplayStyleChanged,
+                this, [this](MarcSLM::Infrastructure::SupportDisplayStyle style) {
+                    if (m_viewport) m_viewport->setSupportDisplayStyle(style);
+                });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::supportOpacityChanged,
+                this, [this](double opacity) { if (m_viewport) m_viewport->setSupportOpacity(opacity); });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::placementModeChanged,
+                this, [this](MarcPlacementMode mode) {
+                    m_placementMode = mode;
+                    if (m_supportController) m_supportController->setPlacementMode(mode);
+                });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::gizmoModeSelected,
+                this, [this](MarcSLM::Infrastructure::GizmoMode mode) { if (m_viewport) m_viewport->setMode(mode); });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::fitAllRequested,
+                this, [this]() { if (m_viewport) m_viewport->fitAll(); });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::focusSelectedRequested,
+                this, [this]() { if (m_viewport && m_scene && !m_scene->selectedPartIds().isEmpty())
+                    m_viewport->focusPart(m_scene->selectedPartIds().back()); });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::cameraPresetRequested,
+                this, [this](auto preset) { if (m_viewport) m_viewport->setCameraPreset(preset); });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::clearLogRequested,
+                this, [this]() { if (textEdit) textEdit->clear(); });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::toggleThemeRequested,
+                this, [this]() { MarcSLM::Presentation::ThemeManager::instance().toggleTheme(); });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::clearAllSupportsRequested,
+                this, [this]() { if (m_scene) m_scene->clearAllSupports(); });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::selectAllRequested,
+                this, [this]() { if (m_scene) m_scene->selectAll(); });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::clearSelectionRequested,
+                this, [this]() { if (m_scene) m_scene->clearSelection(); });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::duplicateSelectedRequested,
+                m_objectList, &MarcSLM::Presentation::SceneObjectListWidget::duplicateSelection);
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::deleteSelectedRequested,
+                m_objectList, &MarcSLM::Presentation::SceneObjectListWidget::deleteSelection);
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::autoArrangeRequested,
+                m_objectList, &MarcSLM::Presentation::SceneObjectListWidget::autoArrange);
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::editPartParametersRequested,
+                this, [this]() { if (m_scene) openPartParametersDialog(m_scene->selectedPartIds()); });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::seatOnPlateRequested,
+                m_transformInspector, &MarcSLM::Presentation::TransformInspectorWidget::seatSelectedOnPlate);
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::centerOnPlateRequested,
+                m_transformInspector, &MarcSLM::Presentation::TransformInspectorWidget::centerSelectedOnPlate);
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::resetRotationRequested,
+                m_transformInspector, &MarcSLM::Presentation::TransformInspectorWidget::resetSelectedOrientation);
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::cancelJobRequested,
+                this, [this]() {
+                    if (m_apiService) m_apiService->cancelActiveOperation();
+                    if (m_supportController) m_supportController->requestCancel();
+                });
+    }
+
+    if (m_viewport) {
+        connect(m_viewport, &MarcSLM::Infrastructure::BuildPlateViewport::gizmoModeChanged,
+                this, [this](auto mode) { if (m_ribbon) m_ribbon->setActiveGizmoMode(mode); });
+        connect(m_viewport, &MarcSLM::Infrastructure::BuildPlateViewport::worldCoordinateChanged,
+                this, [this](double x, double y, double z) {
+                    if (m_coordLabel) m_coordLabel->setText(QStringLiteral("X %1  Y %2  Z %3")
+                        .arg(x, 0, 'f', 2).arg(y, 0, 'f', 2).arg(z, 0, 'f', 2));
+                });
+    }
+
+    if (m_ribbon && m_undoStack) {
+        QAction *undo = m_undoStack->createUndoAction(this, tr("Undo"));
+        undo->setShortcut(QKeySequence::Undo);
+        QAction *redo = m_undoStack->createRedoAction(this, tr("Redo"));
+        redo->setShortcut(QKeySequence::Redo);
+        addAction(undo);
+        addAction(redo);
+        m_ribbon->bindUndoRedoActions(undo, redo);
+    }
+    if (m_ribbon) {
+        m_ribbon->bindDockViewActions(m_modelsDock->toggleViewAction(),
+                                      m_inspectorDock->toggleViewAction(),
+                                      m_logDock->toggleViewAction());
+    }
     if (btnMenu) {
         connect(btnMenu, &QPushButton::clicked, this, &MainWindow::onToggleSidebarClicked);
     }
@@ -798,9 +934,13 @@ void MainWindow::connectSignalsAndSlots()
         connect(m_supportController, &MarcSLM::Infrastructure::SupportPreviewController::logMessage,
                 this, &MainWindow::appendLogMessage);
         connect(m_supportController, &MarcSLM::Infrastructure::SupportPreviewController::progressChanged,
-                this, &MainWindow::updateProgressDisplay);
+                this, [this](const QString& message, int percent) {
+                    updateProgressDisplay(message, percent);
+                    if (m_ribbon) m_ribbon->updateJobBusyState(!m_sliceThread.isNull(), true);
+                });
         connect(m_supportController, &MarcSLM::Infrastructure::SupportPreviewController::busyChanged,
                 this, [this](bool busy) {
+                    if (m_ribbon) m_ribbon->updateJobBusyState(!m_sliceThread.isNull(), busy);
                     if (btnGenerateSupports) {
                         btnGenerateSupports->setEnabled(!busy && m_sliceThread == nullptr);
                     }
@@ -822,6 +962,10 @@ void MainWindow::connectSignalsAndSlots()
         connect(m_scene, &MarcSLM::Scene::BuildPlateScene::partAdded, this, [this](int) { updateSidebarStatistics(); });
         connect(m_scene, &MarcSLM::Scene::BuildPlateScene::partRemoved, this, [this](int) { updateSidebarStatistics(); });
         connect(m_scene, &MarcSLM::Scene::BuildPlateScene::sceneCleared, this, &MainWindow::updateSidebarStatistics);
+        connect(m_scene, &MarcSLM::Scene::BuildPlateScene::selectionChanged, this,
+                [this](const QList<int>&) { updateSidebarStatistics(); });
+        connect(m_scene, &MarcSLM::Scene::BuildPlateScene::partSupportChanged, this,
+                [this](int) { updateSidebarStatistics(); });
     }
 
     if (m_undoStack) {
@@ -840,6 +984,13 @@ void MainWindow::connectSignalsAndSlots()
         connect(action, &QAction::triggered, this, callback);
         addAction(action);
     };
+    addShortcut(QKeySequence(QStringLiteral("Ctrl+O")), tr("Add STL Models"), [this]() { onLoadSTLModelsRequested(); });
+    addShortcut(QKeySequence(QStringLiteral("Ctrl+B")), tr("Slice and Export"), [this]() { onSliceButtonClicked(); });
+    addShortcut(QKeySequence(QStringLiteral("Ctrl+L")), tr("Layer Preview"), [this]() { onLayerViewerRequested(); });
+    addShortcut(QKeySequence(QStringLiteral("Ctrl+,")), tr("Global Settings"), [this]() { onSettingsButtonClicked(); });
+    addShortcut(QKeySequence(QStringLiteral("Ctrl+F1")), tr("Collapse Ribbon"), [this]() {
+        if (m_ribbon) m_ribbon->setRibbonCollapsed(!m_ribbon->isRibbonCollapsed());
+    });
     addShortcut(QKeySequence("Q"), tr("Select Mode"), [this]() {
         if (m_viewport) m_viewport->setMode(MarcSLM::Infrastructure::GizmoMode::Select);
     });
@@ -859,6 +1010,11 @@ void MainWindow::connectSignalsAndSlots()
     });
     addShortcut(QKeySequence("Ctrl+G"), tr("Generate Supports"), [this]() {
         onGenerateSupportsButtonClicked();
+    });
+    addShortcut(QKeySequence("Ctrl+P"), tr("Edit Selected Part Parameters"), [this]() {
+        if (m_scene && !m_scene->selectedPartIds().isEmpty()) {
+            openPartParametersDialog(m_scene->selectedPartIds());
+        }
     });
 
     const std::array<std::pair<QString, MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset>, 6> cameras = {{
@@ -927,6 +1083,40 @@ void MainWindow::applyStylesheets()
     );
 }
 
+void MainWindow::applyApplicationTheme()
+{
+    auto &theme = MarcSLM::Presentation::ThemeManager::instance();
+    theme.applySavedTheme();
+    connect(&theme, &MarcSLM::Presentation::ThemeManager::themeChanged,
+            this, [this](MarcSLM::Presentation::AppTheme selected) {
+                qApp->setStyleSheet(MarcSLM::Presentation::ThemeManager::buildStylesheet(selected));
+                const bool dark = selected == MarcSLM::Presentation::AppTheme::MidnightDark;
+                if (m_viewport) m_viewport->applyVisualTheme(dark);
+                if (m_ribbon) m_ribbon->refreshThemeIndicators(dark);
+            });
+    qApp->setStyleSheet(MarcSLM::Presentation::ThemeManager::buildStylesheet(theme.currentTheme()));
+    m_viewport->applyVisualTheme(theme.isDark());
+    m_ribbon->refreshThemeIndicators(theme.isDark());
+}
+
+void MainWindow::restoreWorkspaceState()
+{
+    QSettings settings(QStringLiteral("ShahidMustafa"), QStringLiteral("MarcSLM"));
+    if (settings.contains(QStringLiteral("window/geometry"))) {
+        restoreGeometry(settings.value(QStringLiteral("window/geometry")).toByteArray());
+    }
+    if (settings.contains(QStringLiteral("window/state"))) {
+        restoreState(settings.value(QStringLiteral("window/state")).toByteArray());
+    }
+}
+
+void MainWindow::saveWorkspaceState()
+{
+    QSettings settings(QStringLiteral("ShahidMustafa"), QStringLiteral("MarcSLM"));
+    settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
+    settings.setValue(QStringLiteral("window/state"), saveState());
+}
+
 // ============================================================================
 // Sidebar & Status Helpers
 // ============================================================================
@@ -968,6 +1158,14 @@ void MainWindow::updateSidebarStatistics()
             m_dllAbiStatusLabel->setStyleSheet(
                 "QLabel { color: #27AE60; font-weight: 600; font-size: 11px; padding: 2px; }");
         }
+    }
+    if (m_ribbon && m_scene) {
+        bool anySupports = false;
+        for (const auto *part : m_scene->allPartsOrdered()) {
+            if (part && part->support.mesh) { anySupports = true; break; }
+        }
+        m_ribbon->updateSceneContext(m_scene->partCount(), m_scene->selectedPartIds().size(), anySupports);
+        m_ribbon->setPlacementModeValue(m_placementMode);
     }
 }
 
@@ -1061,6 +1259,9 @@ void MainWindow::onGenerateSupportsButtonClicked()
     if (!m_supportController || !m_sliceThread.isNull()) {
         return;
     }
+    if (!ensureActiveGlobalConfigOnDisk()) {
+        return;
+    }
     // Always regenerate supports cleanly for all visible parts on the build plate
     // (use right-click -> 'Generate / Update Supports' in the model list for a single part).
     m_supportController->requestSupportPreview(-1, true);
@@ -1068,13 +1269,13 @@ void MainWindow::onGenerateSupportsButtonClicked()
 
 void MainWindow::onSliceButtonClicked()
 {
-    if (!btnSlice || (m_sliceThread && m_sliceThread->isRunning())) {
+    if ((m_sliceThread && m_sliceThread->isRunning()) || (m_ribbon && m_supportController && m_supportController->isBusy())) {
         return;
     }
 
     // Cancel any in-flight support preview cleanly so slicing owns the DLL immediately
     if (m_supportController) {
-        m_supportController->cancelAndWait();
+        m_supportController->requestCancel();
     }
     if (m_scene) {
         m_scene->clearAllSupports();
@@ -1101,7 +1302,8 @@ void MainWindow::onSliceButtonClicked()
 
     logSliceJobPlacementSummary(request);
 
-    btnSlice->setEnabled(false);
+    if (m_ribbon) m_ribbon->updateJobBusyState(true, false);
+    if (btnSlice) btnSlice->setEnabled(false);
     if (btnGenerateSupports) {
         btnGenerateSupports->setEnabled(false);
     }
@@ -1135,10 +1337,21 @@ void MainWindow::onSliceButtonClicked()
             }
             if (outcome.succeeded) {
                 self->statusBar()->showMessage(tr("Slicing and export completed."), 8000);
+                if (self->m_layerPreviewWindow) {
+                    const double lt = self->m_scene ? self->m_scene->globalConfig().getDouble("layer_thickness") : 0.2;
+                    const double pr = self->m_scene ? self->m_scene->plateRadius() : 100.0;
+                    self->m_layerPreviewWindow->syncWithSlicerContext(
+                        QCoreApplication::applicationDirPath() + QStringLiteral("/OutPut"), lt, pr, true);
+                }
             } else if (outcome.cancelled) {
                 self->statusBar()->showMessage(tr("Slicing cancelled."), 5000);
             } else {
                 self->statusBar()->showMessage(tr("Slicing failed: %1").arg(outcome.errorMessage), 8000);
+            }
+            if (!outcome.succeeded) {
+                self->updateProgressDisplay(outcome.cancelled ? tr("Slicing cancelled") : tr("Slicing failed"), 100);
+            } else {
+                self->updateProgressDisplay(tr("Slice complete"), 100);
             }
         }, Qt::QueuedConnection);
     });
@@ -1158,6 +1371,7 @@ void MainWindow::onSliceButtonClicked()
         if (m_sliceThread == workerThread) {
             m_sliceThread.clear();
         }
+        if (m_ribbon) m_ribbon->updateJobBusyState(false, m_supportController && m_supportController->isBusy());
         workerThread->deleteLater();
     });
 
@@ -1166,10 +1380,98 @@ void MainWindow::onSliceButtonClicked()
 
 void MainWindow::onSettingsButtonClicked()
 {
-    if (!configDialog) {
-        configDialog = new ConfigDialog(this);
+    if (!m_globalSettingsDialog) {
+        m_globalSettingsDialog = new MarcSLM::Presentation::GlobalSettingsDialog(this);
+        connect(m_globalSettingsDialog,
+                &MarcSLM::Presentation::GlobalSettingsDialog::globalConfigApplied,
+                this,
+                &MainWindow::applyAndActivateGlobalConfig);
     }
-    configDialog->show();
+
+    const MarcSLM::Config::BuildConfig activeCfg = m_scene ? m_scene->globalConfig()
+                                                           : MarcSLM::Config::BuildConfig{};
+    const QString activeCfgPath = buildConfigFilePath.empty()
+                                      ? QString()
+                                      : QString::fromStdWString(buildConfigFilePath.wstring());
+    const QString stlDir = m_scene ? m_scene->activeModelDirectory() : QString();
+    m_globalSettingsDialog->openWithContext(activeCfg, activeCfgPath, stlDir);
+}
+
+void MainWindow::openPartParametersDialog(const QList<int>& partIds)
+{
+    if (!m_scene || partIds.isEmpty()) {
+        return;
+    }
+    if (!m_partConfigDialog) {
+        m_partConfigDialog = new MarcSLM::Presentation::PartConfigDialog(m_scene, m_undoStack, this);
+    }
+    m_partConfigDialog->openForParts(partIds);
+}
+
+void MainWindow::applyAndActivateGlobalConfig(const QString& configFilePath,
+                                              const MarcSLM::Config::BuildConfig& config)
+{
+    if (configFilePath.isEmpty()) {
+        return;
+    }
+    buildConfigFilePath = std::filesystem::path(configFilePath.toStdWString());
+    buildStylesFilePath = buildConfigFilePath;
+    m_buildConfigSummary = config.toSummary();
+    m_hasLoadedConfig = true;
+
+    if (m_scene) {
+        m_scene->setGlobalConfig(config);
+    }
+    if (m_supportController) {
+        m_supportController->setConfiguration(configFilePath, configFilePath, m_buildConfigSummary);
+    }
+
+    updateSidebarStatistics();
+    appendLogMessage(
+        tr("-Activated Global Config '%1': layer=%2 mm, scan=%3, 3D supports=%4 (%5)")
+            .arg(QFileInfo(configFilePath).fileName())
+            .arg(m_buildConfigSummary.layerThicknessMm, 0, 'f', 3)
+            .arg(QString::fromStdString(config.getString("scan_strategy", "checkerboard")))
+            .arg(m_buildConfigSummary.support3dMeshEnabled ? "ON" : "OFF")
+            .arg(QString::fromStdString(m_buildConfigSummary.supportType)));
+}
+
+bool MainWindow::ensureActiveGlobalConfigOnDisk()
+{
+    if (!buildConfigFilePath.empty() && std::filesystem::exists(buildConfigFilePath)) {
+        return true;
+    }
+
+    // Save/load config directly in the directory from where STL models were picked
+    const QString stlDir = m_scene ? m_scene->activeModelDirectory() : QString();
+    if (!stlDir.isEmpty() && QDir(stlDir).exists()) {
+        const QString autoCfgPath = QDir(stlDir).filePath(QStringLiteral("marc_build_config.json"));
+        if (QFileInfo::exists(autoCfgPath)) {
+            MarcSLM::Config::BuildConfig existing;
+            QString readErr;
+            if (MarcSLM::Infrastructure::JsoncConfigReader::readFullBuildConfig(autoCfgPath, existing, readErr)) {
+                applyAndActivateGlobalConfig(autoCfgPath, existing);
+                return true;
+            }
+        } else {
+            const MarcSLM::Config::BuildConfig defaults = m_scene ? m_scene->globalConfig()
+                                                                  : MarcSLM::Config::BuildConfig{};
+            QString writeErr;
+            if (MarcSLM::Infrastructure::JsoncConfigReader::writeBuildConfigJsonc(
+                    autoCfgPath,
+                    defaults,
+                    QStringLiteral("MarcSLM Master Global DMLS Build Configuration"),
+                    nullptr,
+                    writeErr)) {
+                applyAndActivateGlobalConfig(autoCfgPath, defaults);
+                return true;
+            }
+        }
+    }
+
+    QMessageBox::warning(this, tr("Configuration Required"),
+                         tr("Please import an STL model first or select/apply a configuration via 'Settings' / 'Add Config JSON'."));
+    return false;
 }
 
 // ============================================================================
@@ -1178,10 +1480,11 @@ void MainWindow::onSettingsButtonClicked()
 
 void MainWindow::onLoadSTLModelsRequested()
 {
+    const QString startDir = m_scene ? m_scene->activeModelDirectory() : QString();
     const QStringList fileNames = QFileDialog::getOpenFileNames(
         this,
         tr("Open STL Models"),
-        "",
+        startDir,
         tr("STL Files (*.stl);;All Files (*)")
     );
 
@@ -1199,10 +1502,11 @@ void MainWindow::onLoadSTLModelsRequested()
 
 void MainWindow::onLoadBuildConfigurationRequested()
 {
+    const QString startDir = m_scene ? m_scene->activeModelDirectory() : QString();
     const QString fileName = QFileDialog::getOpenFileName(
         this,
         tr("Select Build Config JSON"),
-        "",
+        startDir,
         tr("JSON / JSONC Files (*.json);;All Files (*)")
     );
 
@@ -1211,31 +1515,15 @@ void MainWindow::onLoadBuildConfigurationRequested()
         return;
     }
 
-    MarcSLM::Config::BuildConfigSummary summary;
+    MarcSLM::Config::BuildConfig fullConfig;
     QString parseErr;
-    if (!MarcSLM::Infrastructure::JsoncConfigReader::readBuildConfig(fileName, summary, parseErr)) {
+    if (!MarcSLM::Infrastructure::JsoncConfigReader::readFullBuildConfig(fileName, fullConfig, parseErr)) {
         QMessageBox::warning(this, tr("Invalid Configuration JSON"), parseErr);
         appendLogMessage(QString("-Config JSON error: %1").arg(parseErr));
         return;
     }
 
-    const QFileInfo fileInfo(fileName);
-    buildConfigFilePath = std::filesystem::path(fileName.toStdWString());
-    buildStylesFilePath = buildConfigFilePath;
-    m_buildConfigSummary = summary;
-    m_hasLoadedConfig = true;
-
-    if (m_supportController) {
-        m_supportController->setConfiguration(fileName, fileName, summary);
-    }
-
-    updateSidebarStatistics();
-    appendLogMessage(
-        tr("-Loaded Config '%1': layer=%2 mm, 3D supports=%3 (%4)")
-            .arg(fileInfo.fileName())
-            .arg(summary.layerThicknessMm, 0, 'f', 3)
-            .arg(summary.support3dMeshEnabled ? "ON" : "OFF")
-            .arg(QString::fromStdString(summary.supportType)));
+    applyAndActivateGlobalConfig(fileName, fullConfig);
 }
 
 void MainWindow::onLoadBuildStyleRequested()
@@ -1258,82 +1546,22 @@ void MainWindow::onLoadBuildStyleRequested()
 
 void MainWindow::onLayerViewerRequested()
 {
-    auto *viewer = new LayerViewer(this);
-    viewer->setAttribute(Qt::WA_DeleteOnClose);
-    viewer->setWindowFlag(Qt::Window);
-    viewer->show();
-}
-
-// ============================================================================
-// SVG Layer Viewer
-// ============================================================================
-
-void MainWindow::loadSvgIntoScene(const QString &filePath)
-{
-    if (!scene) {
-        scene = new QGraphicsScene(this);
-    } else {
-        scene->clear();
+    if (!m_layerPreviewWindow) {
+        m_layerPreviewWindow = new MarcSLM::Presentation::LayerPreviewWindow(this);
+        m_layerPreviewWindow->setAttribute(Qt::WA_DeleteOnClose);
     }
 
-    auto *item = new QGraphicsSvgItem(filePath);
-    item->setFlags(QGraphicsItem::ItemClipsToShape);
-    item->setCacheMode(QGraphicsItem::NoCache);
-    item->setZValue(0);
+    const double layerThicknessMm = m_scene ? m_scene->globalConfig().getDouble("layer_thickness") : 0.20;
+    const double plateRadiusMm = m_scene ? m_scene->plateRadius() : 100.0;
+    const QString outSearchRoot = QCoreApplication::applicationDirPath() + QStringLiteral("/OutPut");
 
-    scene->addItem(item);
-}
-
-void MainWindow::onLayerSliderValueChanged(int /*layerNumber*/)
-{
-}
-
-void MainWindow::loadLayerIntoScene(QGraphicsScene *targetScene, int layerNumber)
-{
-    if (!targetScene) {
-        return;
+    m_layerPreviewWindow->syncWithSlicerContext(outSearchRoot, layerThicknessMm, plateRadiusMm, true);
+    m_layerPreviewWindow->show();
+    if (m_layerPreviewWindow->isMinimized()) {
+        m_layerPreviewWindow->showNormal();
     }
-
-    targetScene->clear();
-
-    const QString filePath = QString(":/images/Layer%1.svg").arg(layerNumber);
-    if (!QFileInfo::exists(filePath)) {
-        QMessageBox::warning(this, "File Not Found", "The selected layer file does not exist.");
-        return;
-    }
-
-    auto *item = new QGraphicsSvgItem(filePath);
-    item->setFlags(QGraphicsItem::ItemClipsToShape);
-    item->setCacheMode(QGraphicsItem::NoCache);
-    item->setZValue(0);
-
-    targetScene->addItem(item);
-    targetScene->setSceneRect(item->boundingRect());
-}
-
-void MainWindow::displayLayerViewerWindow()
-{
-    auto *layerWindow = new QWidget(this);
-    layerWindow->setAttribute(Qt::WA_DeleteOnClose);
-    layerWindow->setWindowTitle("SVG Layer Viewer");
-    layerWindow->resize(800, 600);
-
-    auto *mainLayout = new QVBoxLayout(layerWindow);
-    auto *layerScene = new QGraphicsScene(layerWindow);
-    auto *view = new QGraphicsView(layerScene, layerWindow);
-    mainLayout->addWidget(view);
-
-    layerSlider = new QSlider(Qt::Horizontal, layerWindow);
-    layerSlider->setRange(1, 500);
-    layerSlider->setValue(1);
-    mainLayout->addWidget(layerSlider);
-
-    connect(layerSlider, &QSlider::valueChanged, this, [this, layerScene](int value) {
-        loadLayerIntoScene(layerScene, value);
-    });
-
-    loadLayerIntoScene(layerScene, layerSlider->value());
-    layerWindow->show();
+    m_layerPreviewWindow->raise();
+    m_layerPreviewWindow->activateWindow();
 }
 
 // ============================================================================
@@ -1345,6 +1573,9 @@ void MainWindow::importModelFiles(const QStringList& paths)
     if (!m_scene || !m_undoStack || paths.isEmpty()) {
         return;
     }
+
+    const QString firstModelDir = QFileInfo(paths.front()).absolutePath();
+    m_scene->setLastModelDirectory(firstModelDir);
 
     m_undoStack->beginMacro(tr("Import Models"));
     int imported = 0;
@@ -1360,17 +1591,29 @@ void MainWindow::importModelFiles(const QStringList& paths)
         ++imported;
     }
     m_undoStack->endMacro();
-    if (imported > 0 && m_viewport) {
-        m_viewport->fitAll();
+    if (imported > 0) {
+        if (m_viewport) {
+            m_viewport->fitAll();
+        }
+        // Automatically guide config directory to the STL model folder:
+        // If marc_build_config.json already exists in this folder and no config is active yet, load it.
+        if (!m_hasLoadedConfig && !firstModelDir.isEmpty()) {
+            const QString siblingCfg = QDir(firstModelDir).filePath(QStringLiteral("marc_build_config.json"));
+            if (QFileInfo::exists(siblingCfg)) {
+                MarcSLM::Config::BuildConfig loaded;
+                QString err;
+                if (MarcSLM::Infrastructure::JsoncConfigReader::readFullBuildConfig(siblingCfg, loaded, err)) {
+                    applyAndActivateGlobalConfig(siblingCfg, loaded);
+                }
+            }
+        }
     }
     updateSidebarStatistics();
 }
 
 bool MainWindow::buildSliceJobRequest(MarcSLM::Infrastructure::MarcJobRequest& outRequest)
 {
-    if (buildConfigFilePath.empty() || !std::filesystem::exists(buildConfigFilePath)) {
-        QMessageBox::warning(this, tr("Invalid Config File"),
-                             tr("Please select a valid build configuration JSON file ('Add Config JSON')."));
+    if (!ensureActiveGlobalConfigOnDisk()) {
         return false;
     }
     if (buildStylesFilePath.empty() || !std::filesystem::exists(buildStylesFilePath)) {
@@ -1425,8 +1668,8 @@ bool MainWindow::buildSliceJobRequest(MarcSLM::Infrastructure::MarcJobRequest& o
     outRequest.bedDepthMm = static_cast<float>(m_scene->plateRadius() * 2.0);
     outRequest.spacingMm = static_cast<float>(m_buildConfigSummary.duplicateDistanceMm);
     outRequest.placementMode = m_placementMode;
-    outRequest.configJsonPath = models.front().buildConfigPath;
-    outRequest.stylesJsonPath = models.front().stylesConfigPath;
+    outRequest.configJsonPath = QDir::toNativeSeparators(buildCfgQStr);
+    outRequest.stylesJsonPath = QDir::toNativeSeparators(stylesCfgQStr);
     outRequest.configSummary = m_buildConfigSummary;
     outRequest.models = std::move(models);
     return true;
@@ -1445,7 +1688,10 @@ void MainWindow::logSliceJobPlacementSummary(const MarcSLM::Infrastructure::Marc
     qDebug() << "======== MarcJobRequest Models ========";
     for (const auto& m : request.models) {
         const auto& p = m.explicitPlacement;
-        const QString line = QString("  [ID #%1 '%2'] XYZ=(%3, %4, %5) mm | RPY=(%6, %7, %8) deg")
+        const QString cfgTag = m.hasPerPartConfig
+                                   ? QString("Per-Part '%1'").arg(QFileInfo(m.buildConfigPath).fileName())
+                                   : QStringLiteral("Global");
+        const QString line = QString("  [ID #%1 '%2'] XYZ=(%3, %4, %5) mm | RPY=(%6, %7, %8) deg | Cfg=%9")
                                  .arg(m.partId)
                                  .arg(m.partName)
                                  .arg(p.xpos, 0, 'f', 2)
@@ -1453,9 +1699,10 @@ void MainWindow::logSliceJobPlacementSummary(const MarcSLM::Infrastructure::Marc
                                  .arg(p.zpos, 0, 'f', 2)
                                  .arg(MarcSLM::Scene::TransformMath::radToDeg(p.rollRad), 0, 'f', 1)
                                  .arg(MarcSLM::Scene::TransformMath::radToDeg(p.pitchRad), 0, 'f', 1)
-                                 .arg(MarcSLM::Scene::TransformMath::radToDeg(p.yawRad), 0, 'f', 1);
+                                 .arg(MarcSLM::Scene::TransformMath::radToDeg(p.yawRad), 0, 'f', 1)
+                                 .arg(cfgTag);
         appendLogMessage(line);
-        qDebug().noquote() << line << "STL:" << m.effectiveStlPath;
+        qDebug().noquote() << line << "STL:" << m.effectiveStlPath << "CfgPath:" << m.buildConfigPath;
     }
     qDebug() << "=======================================";
 }

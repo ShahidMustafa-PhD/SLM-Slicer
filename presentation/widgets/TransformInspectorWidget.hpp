@@ -29,6 +29,13 @@ public:
                                       QUndoStack* undoStack,
                                       QWidget* parent = nullptr);
 
+    void seatSelectedOnPlate();
+    void centerSelectedOnPlate();
+    void resetSelectedOrientation();
+
+signals:
+    void editPartParametersRequested(const QList<int>& partIds);
+
 private:
     void refresh();
     void commitWorldPosition();
@@ -43,6 +50,7 @@ private:
     QUndoStack* m_undoStack = nullptr;
     std::array<QDoubleSpinBox*, 3> m_position{}; // [0]=WorldCenterX, [1]=WorldCenterY, [2]=WorldMinZ (zLift)
     std::array<QDoubleSpinBox*, 3> m_rotation{}; // Extrinsic XYZ degrees
+    QPushButton* m_partParamsBtn = nullptr;
     QLabel* m_metrics = nullptr;
     QLabel* m_selectionHint = nullptr;
     bool m_refreshing = false;

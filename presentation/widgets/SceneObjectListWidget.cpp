@@ -1,4 +1,5 @@
 #include "SceneObjectListWidget.hpp"
+#include "../theme/ThemeManager.hpp"
 
 #include "../commands/SceneCommands.hpp"
 
@@ -84,6 +85,29 @@ SceneObjectListWidget::SceneObjectListWidget(Scene::BuildPlateScene* scene,
         const Scene::ScenePart* primaryPart = m_scene->part(primaryId);
 
         QMenu menu(this);
+        QAction* editParams = menu.addAction(
+            ids.size() == 1 ? tr("Edit Part Parameters...")
+                            : tr("Edit Parameters for %1 Parts...").arg(ids.size()));
+        QAction* copyParams = nullptr;
+        if (primaryPart && primaryPart->hasCustomConfig()) {
+            copyParams = menu.addAction(
+                tr("Copy Part Parameters (%1 overrides)").arg(primaryPart->customOverrideCount()));
+        }
+        QAction* pasteParams = nullptr;
+        if (m_hasCopiedOverrides) {
+            pasteParams = menu.addAction(
+                tr("Paste Part Parameters (%1 overrides)").arg(m_copiedOverrides.size()));
+        }
+        bool anyCustom = false;
+        for (Scene::PartId id : ids) {
+            if (const auto* p = m_scene->part(id); p && p->hasCustomConfig()) {
+                anyCustom = true;
+                break;
+            }
+        }
+        QAction* resetParams = anyCustom ? menu.addAction(tr("Reset Parameters to Global")) : nullptr;
+
+        menu.addSeparator();
         QAction* genSup = menu.addAction(tr("Generate / Update Supports"));
         QAction* toggleSup = nullptr;
         QAction* clearSup = nullptr;
@@ -105,7 +129,41 @@ SceneObjectListWidget::SceneObjectListWidget(Scene::BuildPlateScene* scene,
         QAction* chosen = menu.exec(m_tree->viewport()->mapToGlobal(point));
         if (!chosen) return;
 
-        if (chosen == genSup) {
+        if (chosen == editParams) {
+            emit editPartParametersRequested(ids);
+        } else if (copyParams && chosen == copyParams && primaryPart) {
+            m_copiedOverrides = primaryPart->configOverrides;
+            m_hasCopiedOverrides = true;
+            emit logMessage(tr("-Copied %1 parameter override(s) from '%2'.")
+                                .arg(m_copiedOverrides.size())
+                                .arg(primaryPart->name));
+        } else if (pasteParams && chosen == pasteParams && m_undoStack) {
+            std::vector<std::pair<Scene::PartId, Config::BuildConfigOverrides>> before;
+            std::vector<std::pair<Scene::PartId, Config::BuildConfigOverrides>> after;
+            for (Scene::PartId id : ids) {
+                if (const auto* p = m_scene->part(id)) {
+                    before.emplace_back(id, p->configOverrides);
+                    after.emplace_back(id, m_copiedOverrides);
+                }
+            }
+            if (!after.empty()) {
+                m_undoStack->push(new SetPartConfigsCommand(
+                    m_scene, std::move(before), std::move(after), tr("Paste Part Parameters")));
+            }
+        } else if (resetParams && chosen == resetParams && m_undoStack) {
+            std::vector<std::pair<Scene::PartId, Config::BuildConfigOverrides>> before;
+            std::vector<std::pair<Scene::PartId, Config::BuildConfigOverrides>> after;
+            for (Scene::PartId id : ids) {
+                if (const auto* p = m_scene->part(id); p && p->hasCustomConfig()) {
+                    before.emplace_back(id, p->configOverrides);
+                    after.emplace_back(id, Config::BuildConfigOverrides{});
+                }
+            }
+            if (!after.empty()) {
+                m_undoStack->push(new SetPartConfigsCommand(
+                    m_scene, std::move(before), std::move(after), tr("Reset Part Parameters to Global")));
+            }
+        } else if (chosen == genSup) {
             emit generateSupportsForPartRequested(primaryId);
         } else if (toggleSup && chosen == toggleSup && primaryPart) {
             m_scene->setPartSupportsVisible(primaryId, !primaryPart->support.visible);
@@ -114,8 +172,9 @@ SceneObjectListWidget::SceneObjectListWidget(Scene::BuildPlateScene* scene,
                 m_scene->clearPartSupports(id);
             }
         } else if (chosen == loadSupStl) {
+            const QString startDir = m_scene->activeModelDirectory();
             const QString stl = QFileDialog::getOpenFileName(
-                this, tr("Select Support Structure STL"), QString(), tr("STL Files (*.stl)"));
+                this, tr("Select Support Structure STL"), startDir, tr("STL Files (*.stl)"));
             if (!stl.isEmpty()) {
                 emit loadSupportStlForPartRequested(primaryId, stl);
             }
@@ -139,6 +198,8 @@ SceneObjectListWidget::SceneObjectListWidget(Scene::BuildPlateScene* scene,
         connect(m_scene, &Scene::BuildPlateScene::partTransformChanged, this, [this](int) { scheduleRebuild(); });
         connect(m_scene, &Scene::BuildPlateScene::partVisibilityChanged, this, [this](int, bool) { scheduleRebuild(); });
         connect(m_scene, &Scene::BuildPlateScene::partSupportChanged, this, [this](int) { scheduleRebuild(); });
+        connect(m_scene, &Scene::BuildPlateScene::partConfigChanged, this, [this](int) { scheduleRebuild(); });
+        connect(m_scene, &Scene::BuildPlateScene::globalConfigChanged, this, &SceneObjectListWidget::scheduleRebuild);
         connect(m_scene, &Scene::BuildPlateScene::selectionChanged, this, [this](const QList<int>&) {
             if (!m_syncing) scheduleRebuild();
         });
@@ -183,6 +244,9 @@ void SceneObjectListWidget::rebuild() {
         if (part->validation.hasWarning()) {
             label.prepend(QStringLiteral("! "));
         }
+        if (part->hasCustomConfig()) {
+            label.append(QString(" [Cfg:%1]").arg(part->customOverrideCount()));
+        }
         switch (part->support.state) {
         case Scene::PartSupportState::Generating:
             label.append(QStringLiteral(" [Sup...]"));
@@ -211,12 +275,27 @@ void SceneObjectListWidget::rebuild() {
         item->setData(0, kPartIdRole, part->id);
         item->setFlags(item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable);
         item->setCheckState(0, part->visible ? Qt::Checked : Qt::Unchecked);
-        item->setToolTip(0, part->sourceFilePath);
+
+        QString tip = QString("STL: %1").arg(part->sourceFilePath);
+        if (part->hasCustomConfig()) {
+            QStringList keys;
+            for (const auto& kv : part->configOverrides) {
+                keys << QString::fromStdString(Config::BuildConfigSchema::formatOverrideDisplayLabel(kv.first));
+            }
+            tip += QString("\nCustom Config (%1 overrides): %2\nOverrides: %3")
+                       .arg(part->customOverrideCount())
+                       .arg(part->attachedConfigFilePath)
+                       .arg(keys.join(", "));
+        } else {
+            tip += tr("\nParameters: Inherited from Global Configuration");
+        }
+        item->setToolTip(0, tip);
+        const bool dark = ThemeManager::instance().isDark();
         if (part->validation.hasWarning()) {
-            item->setForeground(0, QBrush(QColor(0xC0, 0x39, 0x2B)));
+            item->setForeground(0, QBrush(dark ? QColor(0xF8, 0x71, 0x71) : QColor(0xC0, 0x39, 0x2B)));
             item->setToolTip(1, m_scene->validationSummaryText());
         } else if (part->support.state == Scene::PartSupportState::Stale) {
-            item->setForeground(0, QBrush(QColor(0xB7, 0x79, 0x1F)));
+            item->setForeground(0, QBrush(dark ? QColor(0xFB, 0xBF, 0x24) : QColor(0xB7, 0x79, 0x1F)));
         }
         if (m_scene->isSelected(part->id)) {
             item->setSelected(true);
@@ -235,8 +314,9 @@ void SceneObjectListWidget::syncSelection() {
 }
 
 void SceneObjectListWidget::addFiles() {
+    const QString startDir = m_scene ? m_scene->activeModelDirectory() : QString();
     const QStringList paths = QFileDialog::getOpenFileNames(
-        this, tr("Import STL Models"), QString(), tr("STL Files (*.stl)"));
+        this, tr("Import STL Models"), startDir, tr("STL Files (*.stl)"));
     if (!paths.isEmpty()) {
         emit importFilesRequested(paths);
     }

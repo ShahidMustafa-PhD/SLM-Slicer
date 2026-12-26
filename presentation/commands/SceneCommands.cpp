@@ -159,5 +159,36 @@ void VisibilityCommand::redo() {
     }
 }
 
+SetPartConfigsCommand::SetPartConfigsCommand(
+    Scene::BuildPlateScene* scene,
+    std::vector<std::pair<Scene::PartId, Config::BuildConfigOverrides>> before,
+    std::vector<std::pair<Scene::PartId, Config::BuildConfigOverrides>> after,
+    const QString& text,
+    QUndoCommand* parent)
+    : QUndoCommand(text, parent)
+    , m_scene(scene)
+    , m_before(std::move(before))
+    , m_after(std::move(after))
+{
+}
+
+void SetPartConfigsCommand::apply(
+    const std::vector<std::pair<Scene::PartId, Config::BuildConfigOverrides>>& states) {
+    if (!m_scene) {
+        return;
+    }
+    for (const auto& entry : states) {
+        m_scene->setPartConfigOverrides(entry.first, entry.second);
+    }
+}
+
+void SetPartConfigsCommand::undo() {
+    apply(m_before);
+}
+
+void SetPartConfigsCommand::redo() {
+    apply(m_after);
+}
+
 } // namespace Presentation
 } // namespace MarcSLM

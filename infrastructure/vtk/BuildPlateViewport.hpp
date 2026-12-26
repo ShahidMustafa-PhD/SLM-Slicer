@@ -64,6 +64,9 @@ public:
     void setSupportOpacity(double opacity);
     double supportOpacity() const noexcept { return m_supportOpacity; }
 
+    void applyVisualTheme(bool darkTheme);
+    bool isDarkTheme() const noexcept { return m_darkTheme; }
+
     int supportActorCount() const noexcept { return static_cast<int>(m_supportActors.size()); }
 
     Scene::PartId partIdForActor(vtkActor* actor) const;
@@ -78,6 +81,7 @@ signals:
     void logMessage(const QString& message);
     void worldCoordinateChanged(double x, double y, double z);
     void filesDropped(const QStringList& paths);
+    void gizmoModeChanged(MarcSLM::Infrastructure::GizmoMode mode);
 
 protected:
     void dragEnterEvent(QDragEnterEvent* event) override;
@@ -120,10 +124,12 @@ private:
     vtkSmartPointer<vtkOrientationMarkerWidget> m_axesWidget;
     vtkSmartPointer<vtkActor> m_plateActor;
     vtkSmartPointer<vtkActor> m_gridActor;
+    vtkSmartPointer<vtkActor> m_rimActor;
     std::unordered_map<Scene::PartId, PartRenderEntry> m_partActors;
     std::unordered_map<Scene::PartId, SupportRenderEntry> m_supportActors;
 
     bool m_globalSupportsVisible = true;
+    bool m_darkTheme = true;
     SupportDisplayStyle m_supportStyle = SupportDisplayStyle::Translucent;
     double m_supportOpacity = 0.72;
 };

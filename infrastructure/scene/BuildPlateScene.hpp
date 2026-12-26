@@ -41,6 +41,13 @@ public:
     double maxBuildHeight() const noexcept { return m_maxBuildHeight; }
     void setBuildVolume(double radiusMm, double heightMm);
 
+    // Active global configuration & STL directory tracking (config files live next to picked STLs)
+    const Config::BuildConfig& globalConfig() const noexcept { return m_globalConfig; }
+    void setGlobalConfig(const Config::BuildConfig& cfg);
+
+    QString activeModelDirectory() const;
+    void setLastModelDirectory(const QString& dirPath);
+
     // File loading (reads .stl into immutable vtkPolyData, computes exact raw bounds & volume)
     bool loadMeshFile(const QString& filePath, PartSnapshot& outSnapshot, QString& outError) const;
 
@@ -90,6 +97,11 @@ public:
     bool clearPartSupports(PartId id);
     void clearAllSupports();
 
+    // Per-part DMLS experimental configuration overrides
+    bool setPartConfigOverrides(PartId id, Config::BuildConfigOverrides overrides);
+    bool materializePartConfigFile(PartId id, QString& outFilePath, QString& outError);
+    void refreshAllPartConfigFiles();
+
     // DMLS placement helpers (compute target PartTransform without mutating, so Undo commands can wrap them)
     PartTransform computeDroppedToPlateTransform(PartId id, const PartTransform& candidate) const;
     PartTransform computeClampedAbovePlateTransform(PartId id,
@@ -131,6 +143,8 @@ signals:
     void partTransformChanged(int partId);
     void partVisibilityChanged(int partId, bool visible);
     void partSupportChanged(int partId);
+    void partConfigChanged(int partId);
+    void globalConfigChanged();
     void selectionChanged(const QList<int>& selectedIds);
     void validationChanged();
     void buildVolumeChanged(double radiusMm, double heightMm);
@@ -138,10 +152,14 @@ signals:
 
 private:
     void recomputeValidation();
+    QString computePartConfigPath(const ScenePart& part) const;
 
     double m_plateRadius = 100.0;
     double m_maxBuildHeight = 200.0;
     PartId m_nextId = 1;
+
+    Config::BuildConfig m_globalConfig{};
+    mutable QString m_lastModelDirectory;
 
     std::unordered_map<PartId, std::unique_ptr<ScenePart>> m_parts;
     std::vector<PartId> m_partOrder; // Preserves deterministic insertion & slicing order

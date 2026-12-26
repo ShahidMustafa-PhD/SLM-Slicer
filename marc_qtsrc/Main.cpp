@@ -1,5 +1,6 @@
 ﻿#include "mainwindow.h"
 #include <QApplication>
+#include "../presentation/theme/ThemeManager.hpp"
 #include <QIcon>
 #include <QDir>
 
@@ -64,6 +65,9 @@ int main(int argc, char* argv[])
 #endif
 
     QApplication app(argc, argv);
+    auto &theme = MarcSLM::Presentation::ThemeManager::instance();
+    theme.applySavedTheme();
+    app.setStyleSheet(MarcSLM::Presentation::ThemeManager::buildStylesheet(theme.currentTheme()));
 
     // --------------------
     // Main window

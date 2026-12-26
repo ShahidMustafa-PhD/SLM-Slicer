@@ -14,6 +14,14 @@ if(MARC_CORE_ONLY)
     add_executable(TransformMathTests tests/TransformMathTests.cpp)
     target_link_libraries(TransformMathTests PRIVATE MarcCore)
     add_test(NAME TransformMathParity COMMAND TransformMathTests)
+
+    add_executable(BuildConfigTests tests/BuildConfigTests.cpp)
+    target_link_libraries(BuildConfigTests PRIVATE MarcCore)
+    add_test(NAME BuildConfigSchemaAndJsonc COMMAND BuildConfigTests)
+
+    add_executable(SvgLayerTests tests/SvgLayerTests.cpp)
+    target_link_libraries(SvgLayerTests PRIVATE MarcCore)
+    add_test(NAME SvgLayerAndWireframe COMMAND SvgLayerTests)
   endif()
   return()
 endif()
@@ -116,12 +124,10 @@ add_subdirectory(presentation)
 set(LIBDIRQT ${CMAKE_CURRENT_SOURCE_DIR}/marc_qtsrc)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/MarcSLM)
 
-set(UI_FILES ${LIBDIRQT}/mainwindow.ui)
+set(UI_FILES)
 set(SRC_FILES
     ${LIBDIRQT}/Main.cpp
     ${LIBDIRQT}/mainwindow.cpp
-    ${LIBDIRQT}/LayerViewer.cpp
-    ${LIBDIRQT}/SvgLoaderWorker.cpp
     ${LIBDIRQT}/ConfigDialog.cpp
     ${LIBDIRQT}/StlLoader.cpp
     ${LIBDIRQT}/OrientationOptimizer.cpp
@@ -130,8 +136,6 @@ set(SRC_FILES
 
 set(HDR_FILES
     ${LIBDIRQT}/mainwindow.h
-    ${LIBDIRQT}/LayerViewer.h
-    ${LIBDIRQT}/SvgLoaderWorker.h
     ${LIBDIRQT}/ConfigDialog.h
     ${LIBDIRQT}/StlLoader.h
     ${LIBDIRQT}/MarcAPIInterface.h
@@ -165,6 +169,22 @@ if(BUILD_TESTING)
     WIN32_EXECUTABLE FALSE
   )
   add_test(NAME TransformMathParity COMMAND TransformMathTests)
+
+  add_executable(BuildConfigTests tests/BuildConfigTests.cpp)
+  target_link_libraries(BuildConfigTests PRIVATE MarcCore)
+  set_target_properties(BuildConfigTests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests"
+    WIN32_EXECUTABLE FALSE
+  )
+  add_test(NAME BuildConfigSchemaAndJsonc COMMAND BuildConfigTests)
+
+  add_executable(SvgLayerTests tests/SvgLayerTests.cpp)
+  target_link_libraries(SvgLayerTests PRIVATE MarcCore)
+  set_target_properties(SvgLayerTests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests"
+    WIN32_EXECUTABLE FALSE
+  )
+  add_test(NAME SvgLayerAndWireframe COMMAND SvgLayerTests)
 endif()
 
 set(MAIN_APP_TARGET MarcSLM)  # Must be set AFTER add_executable

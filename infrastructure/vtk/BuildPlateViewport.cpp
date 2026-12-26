@@ -44,7 +44,9 @@ BuildPlateViewport::BuildPlateViewport(Scene::BuildPlateScene* scene,
     auto renderWindow = vtkSmartPointer<vtkGenericOpenGLRenderWindow>::New();
     renderWindow->SetNumberOfLayers(2);
     m_sceneRenderer->SetLayer(0);
-    m_sceneRenderer->SetBackground(0.94, 0.96, 0.98);
+    m_sceneRenderer->GradientBackgroundOn();
+    m_sceneRenderer->SetBackground(0.043, 0.067, 0.125);
+    m_sceneRenderer->SetBackground2(0.118, 0.165, 0.243);
     m_sceneRenderer->AutomaticLightCreationOn();
     renderWindow->AddRenderer(m_sceneRenderer);
 
@@ -172,6 +174,7 @@ BuildPlateViewport::~BuildPlateViewport() {
         }
         if (m_plateActor) m_sceneRenderer->RemoveActor(m_plateActor);
         if (m_gridActor) m_sceneRenderer->RemoveActor(m_gridActor);
+        if (m_rimActor) m_sceneRenderer->RemoveActor(m_rimActor);
     }
     m_supportActors.clear();
     m_partActors.clear();
@@ -184,6 +187,9 @@ void BuildPlateViewport::createBuildPlateActors() {
     }
     if (m_gridActor) {
         m_sceneRenderer->RemoveActor(m_gridActor);
+    }
+    if (m_rimActor) {
+        m_sceneRenderer->RemoveActor(m_rimActor);
     }
 
     const double radius = m_scene ? m_scene->plateRadius() : 100.0;
@@ -199,9 +205,19 @@ void BuildPlateViewport::createBuildPlateActors() {
     plateMapper->SetInputConnection(disk->GetOutputPort());
     m_plateActor = vtkSmartPointer<vtkActor>::New();
     m_plateActor->SetMapper(plateMapper);
-    m_plateActor->GetProperty()->SetColor(0.82, 0.85, 0.88);
-    m_plateActor->GetProperty()->SetAmbient(0.7);
-    m_plateActor->GetProperty()->SetDiffuse(0.3);
+    if (m_darkTheme) {
+        m_plateActor->GetProperty()->SetColor(0.15, 0.20, 0.28);
+        m_plateActor->GetProperty()->SetAmbient(0.46);
+        m_plateActor->GetProperty()->SetDiffuse(0.44);
+        m_plateActor->GetProperty()->SetSpecular(0.18);
+        m_plateActor->GetProperty()->SetSpecularPower(22.0);
+    } else {
+        m_plateActor->GetProperty()->SetColor(0.84, 0.87, 0.91);
+        m_plateActor->GetProperty()->SetAmbient(0.64);
+        m_plateActor->GetProperty()->SetDiffuse(0.32);
+        m_plateActor->GetProperty()->SetSpecular(0.18);
+        m_plateActor->GetProperty()->SetSpecularPower(20.0);
+    }
     m_plateActor->SetPickable(false);
     m_sceneRenderer->AddActor(m_plateActor);
 
@@ -232,8 +248,6 @@ void BuildPlateViewport::createBuildPlateActors() {
     for (double r = 20.0; r < radius; r += 20.0) {
         addCircle(r, 0.08);
     }
-    addCircle(radius, 0.08);
-    addCircle(radius, height);
     for (int i = 0; i < 8; ++i) {
         const double a = 2.0 * 3.14159265358979323846 * i / 8.0;
         addLine(radius * std::cos(a), radius * std::sin(a), 0.08,
@@ -247,10 +261,53 @@ void BuildPlateViewport::createBuildPlateActors() {
     gridMapper->SetInputData(grid);
     m_gridActor = vtkSmartPointer<vtkActor>::New();
     m_gridActor->SetMapper(gridMapper);
-    m_gridActor->GetProperty()->SetColor(0.54, 0.59, 0.64);
+    if (m_darkTheme) {
+        m_gridActor->GetProperty()->SetColor(0.28, 0.40, 0.54);
+        m_gridActor->GetProperty()->SetOpacity(0.68);
+    } else {
+        m_gridActor->GetProperty()->SetColor(0.50, 0.57, 0.65);
+        m_gridActor->GetProperty()->SetOpacity(0.78);
+    }
     m_gridActor->GetProperty()->SetLineWidth(1.0);
+    m_gridActor->GetProperty()->SetLighting(false);
     m_gridActor->SetPickable(false);
     m_sceneRenderer->AddActor(m_gridActor);
+
+    // Accent build-volume circular boundary rings (Z = 0.12 & Z = maxBuildHeight)
+    auto rimPts = vtkSmartPointer<vtkPoints>::New();
+    auto rimLines = vtkSmartPointer<vtkCellArray>::New();
+    auto addRimCircle = [&rimPts, &rimLines](double r, double z) {
+        constexpr int segments = 128;
+        for (int i = 0; i < segments; ++i) {
+            const double a0 = 2.0 * 3.14159265358979323846 * i / segments;
+            const double a1 = 2.0 * 3.14159265358979323846 * (i + 1) / segments;
+            const vtkIdType p0 = rimPts->InsertNextPoint(r * std::cos(a0), r * std::sin(a0), z);
+            const vtkIdType p1 = rimPts->InsertNextPoint(r * std::cos(a1), r * std::sin(a1), z);
+            vtkIdType ids[2] = {p0, p1};
+            rimLines->InsertNextCell(2, ids);
+        }
+    };
+    addRimCircle(radius, 0.12);
+    addRimCircle(radius, height);
+
+    auto rimPoly = vtkSmartPointer<vtkPolyData>::New();
+    rimPoly->SetPoints(rimPts);
+    rimPoly->SetLines(rimLines);
+    auto rimMapper = vtkSmartPointer<vtkPolyDataMapper>::New();
+    rimMapper->SetInputData(rimPoly);
+    m_rimActor = vtkSmartPointer<vtkActor>::New();
+    m_rimActor->SetMapper(rimMapper);
+    m_rimActor->GetProperty()->SetLighting(false);
+    m_rimActor->GetProperty()->SetLineWidth(1.8f);
+    if (m_darkTheme) {
+        m_rimActor->GetProperty()->SetColor(0.22, 0.72, 0.96);
+        m_rimActor->GetProperty()->SetOpacity(0.85);
+    } else {
+        m_rimActor->GetProperty()->SetColor(0.15, 0.42, 0.82);
+        m_rimActor->GetProperty()->SetOpacity(0.85);
+    }
+    m_rimActor->SetPickable(false);
+    m_sceneRenderer->AddActor(m_rimActor);
 }
 
 void BuildPlateViewport::addOrUpdatePart(Scene::PartId id) {
@@ -299,19 +356,22 @@ void BuildPlateViewport::addOrUpdatePart(Scene::PartId id) {
     const bool warning = part->validation.hasWarning();
     const bool selected = m_scene->isSelected(id);
     if (warning) {
+        // Out-of-bounds / colliding alert priority: red
         entry.actor->GetProperty()->SetColor(0.90, 0.28, 0.24);
         entry.outlineActor->GetProperty()->SetColor(1.0, 0.18, 0.12);
     } else if (selected) {
+        // Selected part: crisp CAD blue
         entry.actor->GetProperty()->SetColor(0.25, 0.68, 0.95);
         entry.outlineActor->GetProperty()->SetColor(0.15, 0.82, 1.0);
     } else {
-        entry.actor->GetProperty()->SetColor(0.72, 0.76, 0.80);
-        entry.outlineActor->GetProperty()->SetColor(0.35, 0.72, 0.88);
+        // Unselected valid part: balanced industrial emerald/sage green for crisp contrast on plate
+        entry.actor->GetProperty()->SetColor(0.22, 0.66, 0.42);
+        entry.outlineActor->GetProperty()->SetColor(0.16, 0.56, 0.34);
     }
     entry.actor->GetProperty()->SetAmbient(0.22);
     entry.actor->GetProperty()->SetDiffuse(0.72);
-    entry.actor->GetProperty()->SetSpecular(0.25);
-    entry.actor->GetProperty()->SetSpecularPower(25.0);
+    entry.actor->GetProperty()->SetSpecular(0.30);
+    entry.actor->GetProperty()->SetSpecularPower(32.0);
     entry.outlineActor->SetVisibility(part->visible && (warning || selected) ? 1 : 0);
 }
 
@@ -473,6 +533,22 @@ void BuildPlateViewport::setSupportOpacity(double opacity) {
     requestRender();
 }
 
+void BuildPlateViewport::applyVisualTheme(bool darkTheme) {
+    m_darkTheme = darkTheme;
+    if (m_sceneRenderer) {
+        m_sceneRenderer->GradientBackgroundOn();
+        if (m_darkTheme) {
+            m_sceneRenderer->SetBackground(0.043, 0.067, 0.125);
+            m_sceneRenderer->SetBackground2(0.118, 0.165, 0.243);
+        } else {
+            m_sceneRenderer->SetBackground(0.84, 0.88, 0.93);
+            m_sceneRenderer->SetBackground2(0.96, 0.98, 1.00);
+        }
+    }
+    createBuildPlateActors();
+    requestRender();
+}
+
 void BuildPlateViewport::requestRender() {
     if (renderWindow()) {
         renderWindow()->Render();
@@ -484,6 +560,7 @@ void BuildPlateViewport::setMode(GizmoMode mode) {
     if (m_interactorStyle && mode == GizmoMode::LayFlat) {
         m_interactorStyle->cancelActiveInteraction();
     }
+    emit gizmoModeChanged(mode);
     requestRender();
 }
 
