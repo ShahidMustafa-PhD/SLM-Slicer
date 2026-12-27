@@ -320,8 +320,10 @@ void TransformInspectorWidget::seatSelectedOnPlate() {
     const Scene::PartId id = selectedId();
     const Scene::ScenePart* part = m_scene->part(id);
     if (!part) return;
-    applySingleTransform(m_scene->computeDroppedToPlateTransform(id, part->transform),
-                         tr("Seat Part on Build Plate"));
+    Scene::PartTransform next = part->transform;
+    next.zLift = 0.0;
+    applySingleTransform(m_scene->computeDroppedToPlateTransform(id, next),
+                         tr("Seat on Build Plate (Z=0)"));
 }
 
 void TransformInspectorWidget::centerSelectedOnPlate() {
@@ -330,7 +332,7 @@ void TransformInspectorWidget::centerSelectedOnPlate() {
     const Scene::ScenePart* part = m_scene->part(id);
     if (!part) return;
     applySingleTransform(m_scene->computeCenteredOnPlateTransform(id, part->transform),
-                         tr("Center Part on Build Plate"));
+                         tr("Center on Build Plate"));
 }
 
 void TransformInspectorWidget::resetSelectedOrientation() {
@@ -339,11 +341,10 @@ void TransformInspectorWidget::resetSelectedOrientation() {
     const Scene::ScenePart* part = m_scene->part(id);
     if (!part) return;
     Scene::PartTransform next = part->transform;
-    next.rotationQuat = Scene::Quat{};
-    next = m_scene->computeWorldPositionTransform(
-        id, next, part->worldBounds.center()[0], part->worldBounds.center()[1],
-        std::max(0.0, part->worldBounds.minZ));
-    applySingleTransform(next, tr("Reset Part Rotation"));
+    next.rotationQuat = Scene::TransformMath::identityQuat();
+    next.zLift = std::max(0.0, part->worldBounds.minZ);
+    applySingleTransform(m_scene->computeDroppedToPlateTransform(id, next),
+                         tr("Reset Orientation"));
 }
 
 } // namespace Presentation

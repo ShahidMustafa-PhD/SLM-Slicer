@@ -43,9 +43,10 @@ target_include_directories(MarcPresentation PUBLIC
 
 target_compile_features(MarcPresentation PUBLIC cxx_std_17)
 
-# Enable Qt MOC for this library
+# Enable Qt MOC and RCC for this library
 set_target_properties(MarcPresentation PROPERTIES
     AUTOMOC ON
+    AUTORCC ON
 )
 
 # MSVC-specific settings
@@ -56,6 +57,8 @@ if(MSVC)
     )
     set_source_files_properties(
         commands/SceneCommands.cpp
+        theme/ThemeManager.cpp
+        widgets/IndustrialRibbonBar.cpp
         widgets/ConfigParameterFormWidget.cpp
         widgets/GlobalSettingsDialog.cpp
         widgets/PartConfigDialog.cpp
