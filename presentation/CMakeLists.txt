@@ -22,6 +22,8 @@ add_library(MarcPresentation STATIC
     widgets/SvgVectorCanvasWidget.hpp
     widgets/LayerPreviewWindow.cpp
     widgets/LayerPreviewWindow.hpp
+    widgets/MeshInterconversionDialog.cpp
+    widgets/MeshInterconversionDialog.hpp
     widgets/SceneObjectListWidget.cpp
     widgets/TransformInspectorWidget.cpp
     widgets/SceneObjectListWidget.hpp
@@ -65,6 +67,7 @@ if(MSVC)
         widgets/LaserScanStylesWidget.cpp
         widgets/SvgVectorCanvasWidget.cpp
         widgets/LayerPreviewWindow.cpp
+        widgets/MeshInterconversionDialog.cpp
         widgets/SceneObjectListWidget.cpp
         widgets/TransformInspectorWidget.cpp
         PROPERTIES COMPILE_OPTIONS "/W4"

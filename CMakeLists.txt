@@ -22,6 +22,10 @@ if(MARC_CORE_ONLY)
     add_executable(SvgLayerTests tests/SvgLayerTests.cpp)
     target_link_libraries(SvgLayerTests PRIVATE MarcCore)
     add_test(NAME SvgLayerAndWireframe COMMAND SvgLayerTests)
+
+    add_executable(MeshIoContractTests tests/MeshIoContractTests.cpp)
+    target_link_libraries(MeshIoContractTests PRIVATE MarcCore)
+    add_test(NAME MeshIoContractAndV3Batch COMMAND MeshIoContractTests)
   endif()
   return()
 endif()
@@ -185,6 +189,14 @@ if(BUILD_TESTING)
     WIN32_EXECUTABLE FALSE
   )
   add_test(NAME SvgLayerAndWireframe COMMAND SvgLayerTests)
+
+  add_executable(MeshIoContractTests tests/MeshIoContractTests.cpp)
+  target_link_libraries(MeshIoContractTests PRIVATE MarcCore)
+  set_target_properties(MeshIoContractTests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests"
+    WIN32_EXECUTABLE FALSE
+  )
+  add_test(NAME MeshIoContractAndV3Batch COMMAND MeshIoContractTests)
 endif()
 
 set(MAIN_APP_TARGET MarcSLM)  # Must be set AFTER add_executable

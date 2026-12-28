@@ -27,5 +27,7 @@
         <file>icons/cam_fit.svg</file>
         <file>icons/theme_toggle.svg</file>
         <file>icons/select_all.svg</file>
+        <file>icons/convert_mesh.svg</file>
+        <file>icons/export_mesh.svg</file>
     </qresource>
 </RCC>

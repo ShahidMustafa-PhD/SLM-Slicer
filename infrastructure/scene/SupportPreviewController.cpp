@@ -225,7 +225,8 @@ void SupportPreviewController::requestSupportPreview(int targetPartId, bool expl
         effectiveCfgPath,
         effectiveCfgPath,
         jobRoot,
-        snapErr);
+        snapErr,
+        caps.hasSetModelsV3);
 
     if (models.empty()) {
         const QString err = snapErr.isEmpty() ? tr("No visible models available.") : snapErr;

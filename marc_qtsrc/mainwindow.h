@@ -20,8 +20,10 @@
 #include "MarcAPIInterface.h"
 #include "../core/config/BuildConfig.hpp"
 #include "../core/config/BuildConfigSummary.hpp"
+#include "../core/io/MarcMeshIoContract.hpp"
 #include "../infrastructure/MarcApiService.hpp"
 #include "../infrastructure/config/JsoncConfigReader.hpp"
+#include "../infrastructure/io/PreviewProxyCache.hpp"
 #include "../infrastructure/scene/BuildPlateScene.hpp"
 #include "../infrastructure/scene/SupportPreviewController.hpp"
 #include "../infrastructure/vtk/BuildPlateViewport.hpp"
@@ -30,6 +32,7 @@
 #include "../presentation/widgets/GlobalSettingsDialog.hpp"
 #include "../presentation/widgets/IndustrialRibbonBar.hpp"
 #include "../presentation/widgets/LayerPreviewWindow.hpp"
+#include "../presentation/widgets/MeshInterconversionDialog.hpp"
 #include "../presentation/widgets/PartConfigDialog.hpp"
 #include "../presentation/widgets/SceneObjectListWidget.hpp"
 #include "../presentation/widgets/TransformInspectorWidget.hpp"
@@ -73,6 +76,7 @@ private:
     MarcSLM::Scene::BuildPlateScene *m_scene = nullptr;
     QUndoStack *m_undoStack = nullptr;
     std::unique_ptr<MarcSLM::Infrastructure::MarcApiService> m_apiService;
+    std::unique_ptr<MarcSLM::Infrastructure::PreviewProxyCache> m_previewProxyCache;
     MarcSLM::Infrastructure::SupportPreviewController *m_supportController = nullptr;
     MarcSLM::Infrastructure::BuildPlateViewport *m_viewport = nullptr;
     MarcSLM::Presentation::SceneObjectListWidget *m_objectList = nullptr;
@@ -87,10 +91,12 @@ private:
     QLabel *m_sceneStatusLabel = nullptr;
     QLabel *m_coordLabel = nullptr;
     QPointer<QThread> m_sliceThread;
+    QPointer<QThread> m_importThread;
 
     // Dialogs & modeless inspectors
     MarcSLM::Presentation::GlobalSettingsDialog *m_globalSettingsDialog = nullptr;
     MarcSLM::Presentation::PartConfigDialog *m_partConfigDialog = nullptr;
+    MarcSLM::Presentation::MeshInterconversionDialog *m_interconvertDialog = nullptr;
     QPointer<MarcSLM::Presentation::LayerPreviewWindow> m_layerPreviewWindow;
 
     // ==================== State & Configuration ====================
@@ -116,6 +122,15 @@ private:
     bool ensureActiveGlobalConfigOnDisk();
     bool buildSliceJobRequest(MarcSLM::Infrastructure::MarcJobRequest& outRequest);
     void logSliceJobPlacementSummary(const MarcSLM::Infrastructure::MarcJobRequest& request);
+
+    // ==================== ABI v2.2 Multi-Format & Interconversion ====================
+    void applyAbiCapabilitiesToUi(const MarcSLM::Infrastructure::MarcApiCapabilities& caps);
+    void openMeshInterconversionDialog();
+    void openExportLoadedModelDialog(int partId, MarcMeshFormat targetFormat);
+    bool buildExportSeedRequest(int partId,
+                                MarcSLM::Infrastructure::LoadedModelExportRequest& outRequest);
+    void reimportPartWithOptions(int partId, int povAxisMode, double unitScaleOverride);
+    bool isJobBusy() const noexcept;
 };
 
 #endif // MAINWINDOW_H

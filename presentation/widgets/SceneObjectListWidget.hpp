@@ -20,6 +20,8 @@ public:
                                    QWidget* parent = nullptr);
 
     void addFiles();
+    void setOpenDialogFilter(const QString& filter);
+    void setExportLoadedEnabled(bool enabled);
     void duplicateSelection();
     void deleteSelection();
     void resetSelection();
@@ -32,6 +34,7 @@ signals:
     void generateSupportsForPartRequested(int partId);
     void loadSupportStlForPartRequested(int partId, const QString& stlPath);
     void editPartParametersRequested(const QList<int>& partIds);
+    void exportPartRequested(int partId, int targetMeshFormat);
 
 private:
     void scheduleRebuild();
@@ -43,6 +46,8 @@ private:
     QUndoStack* m_undoStack = nullptr;
     QTreeWidget* m_tree = nullptr;
     Config::BuildConfigOverrides m_copiedOverrides{};
+    QString m_openDialogFilter;
+    bool m_exportLoadedEnabled = false;
     bool m_hasCopiedOverrides = false;
     bool m_syncing = false;
     bool m_rebuildScheduled = false;

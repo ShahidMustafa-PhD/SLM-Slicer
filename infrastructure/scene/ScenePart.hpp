@@ -46,15 +46,20 @@ struct PartSupportData {
 struct ScenePart {
     PartId id = 0;
     QString name;
-    QString sourceFilePath;
+    QString sourceFilePath;            // Canonical original mesh file (.stl/.obj/.amf/.3mf/.pov/.inc)
+    QString previewProxyStlPath;       // Optional session-temp binary STL proxy path (empty for native STL)
 
-    vtkSmartPointer<vtkPolyData> mesh; // Immutable raw mesh in file coordinates
+    MarcMeshFormat inputFormat = MARC_MESH_FORMAT_STL;
+    MarcPovAxisMode povAxisMode = MARC_POV_AXIS_PRESERVE_XYZ;
+    double unitScaleOverride = 0.0;    // <= 0.0 = auto/file unit; > 0.0 = custom unit-to-mm factor
+
+    vtkSmartPointer<vtkPolyData> mesh; // Immutable raw mesh in DLL-matched mm coordinates
     Aabb3 rawBounds{};                 // Raw mesh AABB
     std::uint64_t triangleCount = 0;
     double volumeMm3 = 0.0;
 
     PartTransform transform{};
-    std::uint64_t transformEpoch = 1;  // Monotonic counter incremented on every spatial change
+    std::uint64_t transformEpoch = 1;  // Monotonic counter incremented on every spatial/geometry change
     Aabb3 worldBounds{};               // Exact rotated + translated mesh AABB
     bool visible = true;
     PartValidationFlags validation{};
@@ -71,13 +76,17 @@ struct ScenePart {
 
 /**
  * @brief Self-contained snapshot entry for Undo/Redo part restoration (Rule of Zero value type).
- * Note: Duplicates clone `configOverrides` into an independent per-part JSONC file,
+ * Note: Duplicates clone `configOverrides` and format/axis/unit options into an independent part,
  * while starting with clean support state so misaligned supports are never copied.
  */
 struct PartSnapshot {
     PartId id = 0;
     QString name;
     QString sourceFilePath;
+    QString previewProxyStlPath;
+    MarcMeshFormat inputFormat = MARC_MESH_FORMAT_STL;
+    MarcPovAxisMode povAxisMode = MARC_POV_AXIS_PRESERVE_XYZ;
+    double unitScaleOverride = 0.0;
     vtkSmartPointer<vtkPolyData> mesh;
     Aabb3 rawBounds{};
     std::uint64_t triangleCount = 0;

@@ -343,6 +343,10 @@ void BuildPlateViewport::addOrUpdatePart(Scene::PartId id) {
     }
 
     PartRenderEntry& entry = found->second;
+    if (entry.mapper->GetInput() != part->mesh.GetPointer()) {
+        entry.mapper->SetInputData(part->mesh);
+        entry.outlineFilter->SetInputData(part->mesh);
+    }
     const Scene::Mat4 matrix = Scene::TransformMath::toWorldMatrix(part->transform, part->rawBounds.center());
     for (int row = 0; row < 4; ++row) {
         for (int col = 0; col < 4; ++col) {
@@ -677,11 +681,40 @@ void BuildPlateViewport::setCursorHint(bool overGizmo, bool dragging, bool layFl
     }
 }
 
+void BuildPlateViewport::setAcceptedExtensions(const QStringList& extensions) {
+    m_acceptedExtensions.clear();
+    for (const QString& ext : extensions) {
+        QString cleaned = ext.trimmed().toLower();
+        while (cleaned.startsWith(QLatin1Char('.'))) {
+            cleaned.remove(0, 1);
+        }
+        if (!cleaned.isEmpty() && !m_acceptedExtensions.contains(cleaned)) {
+            m_acceptedExtensions.push_back(cleaned);
+        }
+    }
+    if (m_acceptedExtensions.isEmpty()) {
+        m_acceptedExtensions.push_back(QStringLiteral("stl"));
+    }
+}
+
+bool BuildPlateViewport::isAcceptedDropFile(const QString& localPath) const {
+    const QFileInfo fi(localPath);
+    if (!fi.exists() || !fi.isFile()) {
+        return false;
+    }
+    const QString lowerName = fi.fileName().toLower();
+    for (const QString& ext : m_acceptedExtensions) {
+        if (lowerName.endsWith(QLatin1Char('.') + ext)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void BuildPlateViewport::dragEnterEvent(QDragEnterEvent* event) {
     if (event->mimeData()->hasUrls()) {
         for (const QUrl& url : event->mimeData()->urls()) {
-            const QString suffix = QFileInfo(url.toLocalFile()).suffix().toLower();
-            if (suffix == "stl") {
+            if (isAcceptedDropFile(url.toLocalFile())) {
                 event->acceptProposedAction();
                 return;
             }
@@ -694,7 +727,7 @@ void BuildPlateViewport::dropEvent(QDropEvent* event) {
     QStringList paths;
     for (const QUrl& url : event->mimeData()->urls()) {
         const QString path = url.toLocalFile();
-        if (QFileInfo(path).suffix().compare("stl", Qt::CaseInsensitive) == 0) {
+        if (isAcceptedDropFile(path)) {
             paths.push_back(path);
         }
     }

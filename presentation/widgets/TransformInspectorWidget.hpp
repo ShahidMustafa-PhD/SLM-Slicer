@@ -7,7 +7,9 @@
 
 #include <array>
 
+class QComboBox;
 class QDoubleSpinBox;
+class QGroupBox;
 class QLabel;
 class QPushButton;
 class QUndoStack;
@@ -32,12 +34,17 @@ public:
     void seatSelectedOnPlate();
     void centerSelectedOnPlate();
     void resetSelectedOrientation();
+    void setV22FormatOptionsEnabled(bool enabled);
 
 signals:
     void editPartParametersRequested(const QList<int>& partIds);
+    void reimportPartOptionsRequested(int partId, int povAxisMode, double unitScaleOverride);
 
 private:
     void refresh();
+    void updateImportOptionsApplyState();
+    double selectedUnitScaleValue() const;
+    int selectedPovAxisValue() const;
     void commitWorldPosition();
     void commitRotation();
     void applySingleTransform(const Scene::PartTransform& transform,
@@ -51,8 +58,16 @@ private:
     std::array<QDoubleSpinBox*, 3> m_position{}; // [0]=WorldCenterX, [1]=WorldCenterY, [2]=WorldMinZ (zLift)
     std::array<QDoubleSpinBox*, 3> m_rotation{}; // Extrinsic XYZ degrees
     QPushButton* m_partParamsBtn = nullptr;
+    QGroupBox* m_importOptsGroup = nullptr;
+    QLabel* m_sourceFormatLabel = nullptr;
+    QComboBox* m_unitPresetCombo = nullptr;
+    QDoubleSpinBox* m_unitCustomSpin = nullptr;
+    QWidget* m_povAxisRow = nullptr;
+    QComboBox* m_povAxisCombo = nullptr;
+    QPushButton* m_applyImportOptsBtn = nullptr;
     QLabel* m_metrics = nullptr;
     QLabel* m_selectionHint = nullptr;
+    bool m_v22OptionsEnabled = false;
     bool m_refreshing = false;
 };
 

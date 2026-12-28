@@ -53,6 +53,9 @@ public:
     // Live UI state synchronization
     void updateSceneContext(int totalPartCount, int selectedPartCount, bool anySupportsExist);
     void updateJobBusyState(bool slicingBusy, bool supportPreviewBusy);
+    void updateV22InterconversionState(bool canConvertFile,
+                                       bool canExportLoaded,
+                                       const QString& unavailableReason = QString());
     void setActiveGizmoMode(Infrastructure::GizmoMode mode);
     void setRibbonCollapsed(bool collapsed, bool persist = true);
     bool isRibbonCollapsed() const noexcept { return m_collapsed; }
@@ -68,6 +71,8 @@ signals:
     void addModelsRequested();
     void clearBuildPlateRequested();
     void loadConfigJsonRequested();
+    void convertMeshRequested();
+    void exportSelectedModelRequested(int targetMeshFormat);
     void exitRequested();
 
     // Edit & Part Placement
@@ -111,6 +116,7 @@ signals:
 
 private:
     void buildUi();
+    void refreshInterconversionEnablement();
     QWidget* buildFileTab();
     QWidget* buildEditTab();
     QWidget* buildPrepareTab();
@@ -171,6 +177,15 @@ private:
     QToolButton* m_btnDockInspector = nullptr;
     QToolButton* m_btnDockLog = nullptr;
     QToolButton* m_btnViewTheme = nullptr;
+
+    // ABI v2.2 Mesh Interconversion & Export controls
+    QToolButton* m_btnConvertMesh = nullptr;
+    QToolButton* m_btnExportSelected = nullptr;
+    bool m_v22CanConvert = false;
+    bool m_v22CanExport = false;
+    QString m_v22UnavailableReason;
+    int m_cachedSelectedCount = 0;
+    bool m_cachedAnyJobBusy = false;
 };
 
 } // namespace Presentation

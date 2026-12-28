@@ -51,10 +51,32 @@ public:
     // File loading (reads .stl into immutable vtkPolyData, computes exact raw bounds & volume)
     bool loadMeshFile(const QString& filePath, PartSnapshot& outSnapshot, QString& outError) const;
 
+    // Worker-safe STL -> PartSnapshot builder (used by async multi-format proxy & native STL importer)
+    static bool buildSnapshotFromStlFile(const QString& canonicalSourcePath,
+                                         const QString& stlPathToRead,
+                                         MarcMeshFormat inputFormat,
+                                         MarcPovAxisMode povAxisMode,
+                                         double unitScaleOverride,
+                                         const QString& previewProxyPath,
+                                         PartSnapshot& outSnapshot,
+                                         QString& outError);
+
+    // GUI-thread spawn placement helper for snapshots built on a background worker thread
+    void assignNonOverlappingSpawn(PartSnapshot& snapshot);
+
     // Atomic part mutations (used directly and by QUndoCommands)
     PartId insertPartFromSnapshot(const PartSnapshot& snapshot, bool selectInserted = true);
     bool removePart(PartId id);
     void clearAllParts();
+    bool updatePartImportOptionsAndMesh(PartId id,
+                                        MarcMeshFormat inputFormat,
+                                        MarcPovAxisMode povAxisMode,
+                                        double unitScaleOverride,
+                                        vtkSmartPointer<vtkPolyData> newMesh,
+                                        const Aabb3& newRawBounds,
+                                        std::uint64_t triangleCount,
+                                        double volumeMm3,
+                                        const QString& newPreviewProxyPath = QString());
 
     // Queries
     const ScenePart* part(PartId id) const;
@@ -134,7 +156,13 @@ public:
         const QString& buildConfigPath,
         const QString& stylesConfigPath,
         const QString& stagingDir,
-        QString& outError) const;
+        QString& outError,
+        bool useV3UnboundedPaths = false) const;
+
+    bool createSingleModelJobSpec(PartId id,
+                                  const QString& globalBuildConfigPath,
+                                  Infrastructure::MarcJobModelSpec& outSpec,
+                                  QString& outError) const;
 
 signals:
     void partAdded(int partId);
@@ -149,9 +177,11 @@ signals:
     void validationChanged();
     void buildVolumeChanged(double radiusMm, double heightMm);
     void logMessage(const QString& message);
+    void proxyFileReleased(const QString& proxyFilePath);
 
 private:
     void recomputeValidation();
+    void releaseProxyIfUnreferenced(const QString& proxyPath, PartId ignoringPartId = -1);
     QString computePartConfigPath(const ScenePart& part) const;
 
     double m_plateRadius = 100.0;

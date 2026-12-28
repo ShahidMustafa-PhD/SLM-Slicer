@@ -1,11 +1,14 @@
 #include "TransformInspectorWidget.hpp"
 
 #include "../commands/SceneCommands.hpp"
+#include "../../core/io/MarcMeshIoContract.hpp"
 #include "../../core/scene/TransformMath.hpp"
 
+#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
@@ -125,6 +128,86 @@ TransformInspectorWidget::TransformInspectorWidget(Scene::BuildPlateScene* scene
     connect(centerButton, &QPushButton::clicked, this, &TransformInspectorWidget::centerSelectedOnPlate);
     connect(resetButton, &QPushButton::clicked, this, &TransformInspectorWidget::resetSelectedOrientation);
 
+    // ---- Source Format, Unit Scale & POV-Ray Axis Options (ABI v2.2) ----
+    m_importOptsGroup = new QGroupBox(tr("Source Mesh Format && Units"), this);
+    auto* impLay = new QVBoxLayout(m_importOptsGroup);
+    impLay->setContentsMargins(8, 6, 8, 6);
+    impLay->setSpacing(4);
+
+    auto* impForm = new QFormLayout();
+    impForm->setContentsMargins(0, 0, 0, 0);
+    impForm->setHorizontalSpacing(6);
+    impForm->setVerticalSpacing(4);
+
+    m_sourceFormatLabel = new QLabel(tr("—"), m_importOptsGroup);
+    impForm->addRow(tr("Format:"), m_sourceFormatLabel);
+
+    auto* unitRow = new QWidget(m_importOptsGroup);
+    auto* unitRowLay = new QHBoxLayout(unitRow);
+    unitRowLay->setContentsMargins(0, 0, 0, 0);
+    unitRowLay->setSpacing(4);
+
+    m_unitPresetCombo = new QComboBox(unitRow);
+    m_unitPresetCombo->addItem(tr("Auto (File / mm)"), 0.0);
+    m_unitPresetCombo->addItem(tr("mm (x1.0)"), 1.0);
+    m_unitPresetCombo->addItem(tr("cm (x10.0)"), 10.0);
+    m_unitPresetCombo->addItem(tr("m (x1000.0)"), 1000.0);
+    m_unitPresetCombo->addItem(tr("inch (x25.4)"), 25.4);
+    m_unitPresetCombo->addItem(tr("Custom Factor"), -1.0);
+    m_unitPresetCombo->setToolTip(tr("Physical unit-to-millimeter multiplier passed via MarcModelSpecV3::unit_scale_override"));
+    unitRowLay->addWidget(m_unitPresetCombo, 1);
+
+    m_unitCustomSpin = new QDoubleSpinBox(unitRow);
+    m_unitCustomSpin->setRange(0.0001, 10000.0);
+    m_unitCustomSpin->setDecimals(4);
+    m_unitCustomSpin->setSingleStep(0.1);
+    m_unitCustomSpin->setValue(1.0);
+    m_unitCustomSpin->setVisible(false);
+    m_unitCustomSpin->setToolTip(tr("Custom coordinate multiplier to convert source units into millimeters"));
+    unitRowLay->addWidget(m_unitCustomSpin);
+    impForm->addRow(tr("Units:"), unitRow);
+
+    m_povAxisRow = new QWidget(m_importOptsGroup);
+    auto* povRowLay = new QHBoxLayout(m_povAxisRow);
+    povRowLay->setContentsMargins(0, 0, 0, 0);
+    povRowLay->setSpacing(4);
+    povRowLay->addWidget(new QLabel(tr("POV Axis:"), m_povAxisRow));
+    m_povAxisCombo = new QComboBox(m_povAxisRow);
+    m_povAxisCombo->addItem(tr("Preserve XYZ"), static_cast<int>(MARC_POV_AXIS_PRESERVE_XYZ));
+    m_povAxisCombo->addItem(tr("LH Y-Up -> RH Z-Up"), static_cast<int>(MARC_POV_AXIS_LH_YUP_TO_RH_ZUP));
+    m_povAxisCombo->setToolTip(tr("POV-Ray left-handed Y-up to Additive Manufacturing right-handed Z-up axis & winding conversion"));
+    povRowLay->addWidget(m_povAxisCombo, 1);
+    m_povAxisRow->setVisible(false);
+
+    impLay->addLayout(impForm);
+    impLay->addWidget(m_povAxisRow);
+
+    m_applyImportOptsBtn = new QPushButton(tr("Apply Unit / Axis to Part"), m_importOptsGroup);
+    m_applyImportOptsBtn->setEnabled(false);
+    m_applyImportOptsBtn->setToolTip(tr("Regenerate 3D preview and update MarcModelSpecV3 options for this part"));
+    impLay->addWidget(m_applyImportOptsBtn);
+    layout->addWidget(m_importOptsGroup);
+
+    connect(m_unitPresetCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        const double preset = m_unitPresetCombo->itemData(idx).toDouble();
+        if (m_unitCustomSpin) {
+            m_unitCustomSpin->setVisible(preset < 0.0);
+        }
+        updateImportOptionsApplyState();
+    });
+    connect(m_unitCustomSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) {
+        updateImportOptionsApplyState();
+    });
+    connect(m_povAxisCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+        updateImportOptionsApplyState();
+    });
+    connect(m_applyImportOptsBtn, &QPushButton::clicked, this, [this]() {
+        const Scene::PartId id = selectedId();
+        if (id > 0) {
+            emit reimportPartOptionsRequested(id, selectedPovAxisValue(), selectedUnitScaleValue());
+        }
+    });
+
     m_metrics = new QLabel(this);
     m_metrics->setWordWrap(true);
     layout->addWidget(m_metrics);
@@ -173,8 +256,50 @@ void TransformInspectorWidget::refresh() {
                                         : tr("Select one part to edit its build-plate XYZ & orientation.")));
     for (auto* control : m_position) control->setEnabled(enabled);
     for (auto* control : m_rotation) control->setEnabled(enabled);
+    if (m_importOptsGroup) {
+        m_importOptsGroup->setEnabled(enabled && m_v22OptionsEnabled);
+    }
 
     if (part && m_scene) {
+        if (m_sourceFormatLabel) {
+            const QString ext = QFileInfo(part->sourceFilePath).suffix().toLower();
+            m_sourceFormatLabel->setText(
+                QString("%1 (.%2)")
+                    .arg(QString::fromUtf8(Core::Io::formatDisplayName(part->inputFormat)),
+                         ext.isEmpty() ? QStringLiteral("mesh") : ext));
+        }
+        if (m_unitPresetCombo && m_unitCustomSpin) {
+            const QSignalBlocker bPreset(m_unitPresetCombo);
+            const QSignalBlocker bSpin(m_unitCustomSpin);
+            const double scale = part->unitScaleOverride;
+            int matchedIdx = -1;
+            if (scale <= 0.0) {
+                matchedIdx = 0;
+            } else {
+                for (int i = 1; i < m_unitPresetCombo->count() - 1; ++i) {
+                    if (std::abs(m_unitPresetCombo->itemData(i).toDouble() - scale) < 1e-6) {
+                        matchedIdx = i;
+                        break;
+                    }
+                }
+            }
+            if (matchedIdx >= 0) {
+                m_unitPresetCombo->setCurrentIndex(matchedIdx);
+                m_unitCustomSpin->setVisible(false);
+            } else {
+                m_unitPresetCombo->setCurrentIndex(m_unitPresetCombo->count() - 1);
+                m_unitCustomSpin->setValue(scale);
+                m_unitCustomSpin->setVisible(true);
+            }
+        }
+        if (m_povAxisRow && m_povAxisCombo) {
+            const bool isPov = (part->inputFormat == MARC_MESH_FORMAT_POV);
+            m_povAxisRow->setVisible(isPov);
+            const QSignalBlocker bPov(m_povAxisCombo);
+            m_povAxisCombo->setCurrentIndex(
+                part->povAxisMode == MARC_POV_AXIS_LH_YUP_TO_RH_ZUP ? 1 : 0);
+        }
+        updateImportOptionsApplyState();
         const double maxR = std::max(100.0, m_scene->plateRadius() * 2.0);
         const double maxH = std::max(50.0, m_scene->maxBuildHeight());
         m_position[0]->setRange(-maxR, maxR);
@@ -246,9 +371,47 @@ void TransformInspectorWidget::refresh() {
                                .arg(supStatus)
                                .arg(status));
     } else {
+        if (m_sourceFormatLabel) m_sourceFormatLabel->setText(tr("—"));
+        if (m_povAxisRow) m_povAxisRow->setVisible(false);
+        if (m_applyImportOptsBtn) m_applyImportOptsBtn->setEnabled(false);
         m_metrics->clear();
     }
     m_refreshing = false;
+}
+
+void TransformInspectorWidget::setV22FormatOptionsEnabled(bool enabled) {
+    m_v22OptionsEnabled = enabled;
+    refresh();
+}
+
+double TransformInspectorWidget::selectedUnitScaleValue() const {
+    if (!m_unitPresetCombo) return 0.0;
+    const double preset = m_unitPresetCombo->currentData().toDouble();
+    if (preset < 0.0) {
+        return m_unitCustomSpin ? m_unitCustomSpin->value() : 1.0;
+    }
+    return preset;
+}
+
+int TransformInspectorWidget::selectedPovAxisValue() const {
+    if (!m_povAxisCombo) return static_cast<int>(MARC_POV_AXIS_PRESERVE_XYZ);
+    return m_povAxisCombo->currentData().toInt();
+}
+
+void TransformInspectorWidget::updateImportOptionsApplyState() {
+    if (!m_applyImportOptsBtn) return;
+    const Scene::PartId id = selectedId();
+    const Scene::ScenePart* part = m_scene ? m_scene->part(id) : nullptr;
+    if (!part || !m_v22OptionsEnabled) {
+        m_applyImportOptsBtn->setEnabled(false);
+        return;
+    }
+    const double nextScale = selectedUnitScaleValue();
+    const int nextAxis = selectedPovAxisValue();
+    const bool scaleChanged = std::abs(nextScale - part->unitScaleOverride) > 1e-6;
+    const bool axisChanged = (part->inputFormat == MARC_MESH_FORMAT_POV) &&
+                             (nextAxis != static_cast<int>(part->povAxisMode));
+    m_applyImportOptsBtn->setEnabled(scaleChanged || axisChanged);
 }
 
 void TransformInspectorWidget::applySingleTransform(const Scene::PartTransform& transform,

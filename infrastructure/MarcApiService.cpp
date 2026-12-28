@@ -33,49 +33,71 @@ namespace Infrastructure {
 namespace {
 
 #ifdef _WIN32
-using PfnGetLastErrorMessage      = const char* (*)(void);
-using PfnCreateMarcApi            = MarcHandle (*)(float, float, float);
-using PfnDestroyMarcApi           = void (*)(MarcHandle);
-using PfnSetConfigJson            = MarcErrorCode (*)(MarcHandle, const char*);
-using PfnUpdateModel              = MarcErrorCode (*)(MarcHandle);
-using PfnExportSlmFile            = MarcErrorCode (*)(MarcHandle);
-using PfnRegisterProgressCallback = void (*)(MarcHandle, MarcProgressCallback);
-using PfnSetUiAlertsEnabled       = void (*)(int);
-using PfnRegisterAlertCallback    = void (*)(MarcAlertCallback);
+using PfnGetLastErrorMessage          = const char* (*)(void);
+using PfnCreateMarcApi                = MarcHandle (*)(float, float, float);
+using PfnDestroyMarcApi               = void (*)(MarcHandle);
+using PfnSetConfigJson                = MarcErrorCode (*)(MarcHandle, const char*);
+using PfnUpdateModel                  = MarcErrorCode (*)(MarcHandle);
+using PfnExportSlmFile                = MarcErrorCode (*)(MarcHandle);
+using PfnRegisterProgressCallback     = void (*)(MarcHandle, MarcProgressCallback);
+using PfnSetUiAlertsEnabled           = void (*)(int);
+using PfnRegisterAlertCallback        = void (*)(MarcAlertCallback);
 
-// Strict V2 required & optional exports
-using PfnGetApiVersion            = std::uint32_t (*)(void);
-using PfnSetPlacementMode         = MarcErrorCode (*)(MarcHandle, MarcPlacementMode);
-using PfnSetModelsV2              = MarcErrorCode (*)(MarcHandle, MarcModelSpecArrayV2);
-using PfnSetOutputDirectory       = MarcErrorCode (*)(MarcHandle, const char*);
-using PfnGenerateSupportsPreview  = MarcErrorCode (*)(MarcHandle);
-using PfnGenerateSupportsForModel = MarcErrorCode (*)(MarcHandle, std::int32_t);
-using PfnGetSupportResults        = MarcSupportResultArray (*)(MarcHandle);
-using PfnFreeSupportResults       = MarcErrorCode (*)(MarcSupportResultArray);
-using PfnCancelCurrentOperation   = void (*)(MarcHandle);
+// V2.0 required & optional exports
+using PfnGetApiVersion                = std::uint32_t (*)(void);
+using PfnSetPlacementMode             = MarcErrorCode (*)(MarcHandle, MarcPlacementMode);
+using PfnSetModelsV2                  = MarcErrorCode (*)(MarcHandle, MarcModelSpecArrayV2);
+using PfnSetOutputDirectory           = MarcErrorCode (*)(MarcHandle, const char*);
+using PfnGenerateSupportsPreview      = MarcErrorCode (*)(MarcHandle);
+using PfnGenerateSupportsForModel     = MarcErrorCode (*)(MarcHandle, std::int32_t);
+using PfnGetSupportResults            = MarcSupportResultArray (*)(MarcHandle);
+using PfnFreeSupportResults           = MarcErrorCode (*)(MarcSupportResultArray);
+using PfnCancelCurrentOperation       = void (*)(MarcHandle);
+
+// V2.2 additive exports
+using PfnGetSupportedMeshFormats      = MarcErrorCode (*)(MarcMeshFormatInfoArray*);
+using PfnFreeMeshFormatInfoArray      = MarcErrorCode (*)(MarcMeshFormatInfoArray);
+using PfnDetectMeshFormat             = MarcErrorCode (*)(const char*, MarcMeshFormat*);
+using PfnRegisterIoProgressCallback   = MarcErrorCode (*)(MarcHandle, MarcIOProgressCallback, void*);
+using PfnRegisterIoDiagnosticCallback = MarcErrorCode (*)(MarcHandle, MarcIODiagnosticCallback, void*);
+using PfnConvertMeshFile              = MarcErrorCode (*)(MarcHandle, const char*, const char*, const MarcConvertOptions*, MarcConvertResult*);
+using PfnExportLoadedModel            = MarcErrorCode (*)(MarcHandle, std::int32_t, const char*, const MarcConvertOptions*, MarcConvertResult*);
+using PfnFreeConvertResult            = MarcErrorCode (*)(MarcConvertResult*);
+using PfnSetModelsV3                  = MarcErrorCode (*)(MarcHandle, MarcModelSpecArrayV3);
 
 struct DllSymbols {
     HMODULE module = nullptr;
 
-    PfnGetLastErrorMessage      getLastErrorMessage = nullptr;
-    PfnCreateMarcApi            createMarcApi = nullptr;
-    PfnDestroyMarcApi           destroyMarcApi = nullptr;
-    PfnSetConfigJson            setConfigJson = nullptr;
-    PfnUpdateModel              updateModel = nullptr;
-    PfnExportSlmFile            exportSlmFile = nullptr;
-    PfnRegisterProgressCallback registerProgressCallback = nullptr;
-    PfnSetUiAlertsEnabled       setUiAlertsEnabled = nullptr;
-    PfnRegisterAlertCallback    registerAlertCallback = nullptr;
+    PfnGetLastErrorMessage          getLastErrorMessage = nullptr;
+    PfnCreateMarcApi                createMarcApi = nullptr;
+    PfnDestroyMarcApi               destroyMarcApi = nullptr;
+    PfnSetConfigJson                setConfigJson = nullptr;
+    PfnUpdateModel                  updateModel = nullptr;
+    PfnExportSlmFile                exportSlmFile = nullptr;
+    PfnRegisterProgressCallback     registerProgressCallback = nullptr;
+    PfnSetUiAlertsEnabled           setUiAlertsEnabled = nullptr;
+    PfnRegisterAlertCallback        registerAlertCallback = nullptr;
 
-    PfnGetApiVersion            getApiVersion = nullptr;
-    PfnSetPlacementMode         setPlacementMode = nullptr;
-    PfnSetModelsV2              setModelsV2 = nullptr;
-    PfnSetOutputDirectory       setOutputDirectory = nullptr;
-    PfnGenerateSupportsPreview  generateSupportsPreview = nullptr;
-    PfnGenerateSupportsForModel generateSupportsForModel = nullptr;
-    PfnGetSupportResults        getSupportResults = nullptr;
-    PfnFreeSupportResults       freeSupportResults = nullptr;
-    PfnCancelCurrentOperation   cancelCurrentOperation = nullptr;
+    PfnGetApiVersion                getApiVersion = nullptr;
+    PfnSetPlacementMode             setPlacementMode = nullptr;
+    PfnSetModelsV2                  setModelsV2 = nullptr;
+    PfnSetOutputDirectory           setOutputDirectory = nullptr;
+    PfnGenerateSupportsPreview      generateSupportsPreview = nullptr;
+    PfnGenerateSupportsForModel     generateSupportsForModel = nullptr;
+    PfnGetSupportResults            getSupportResults = nullptr;
+    PfnFreeSupportResults           freeSupportResults = nullptr;
+    PfnCancelCurrentOperation       cancelCurrentOperation = nullptr;
+
+    // V2.2 exports
+    PfnGetSupportedMeshFormats      getSupportedMeshFormats = nullptr;
+    PfnFreeMeshFormatInfoArray      freeMeshFormatInfoArray = nullptr;
+    PfnDetectMeshFormat             detectMeshFormat = nullptr;
+    PfnRegisterIoProgressCallback   registerIoProgressCallback = nullptr;
+    PfnRegisterIoDiagnosticCallback registerIoDiagnosticCallback = nullptr;
+    PfnConvertMeshFile              convertMeshFile = nullptr;
+    PfnExportLoadedModel            exportLoadedModel = nullptr;
+    PfnFreeConvertResult            freeConvertResult = nullptr;
+    PfnSetModelsV3                  setModelsV3 = nullptr;
 };
 
 DllSymbols g_symbols;
@@ -112,6 +134,65 @@ extern "C" void marcAlertTrampoline(int severity, const char* title, const char*
         const QString t = title ? QString::fromUtf8(title) : QString();
         const QString m = message ? QString::fromUtf8(message) : QString();
         ctx->log(t.isEmpty() ? (prefix + m) : (prefix + t + QStringLiteral(": ") + m));
+    }
+}
+
+struct IoCallbackBridge {
+    MarcApiService::IoProgressSink onProgress;
+    MarcApiService::IoDiagnosticSink onDiagnostic;
+    MarcApiService::LogSink onLog;
+    std::vector<IoDiagnosticEntry>* collectedDiagnostics = nullptr;
+};
+
+extern "C" void marcIoProgressTrampoline(MarcIOStage stage,
+                                         std::int32_t percent,
+                                         std::uint64_t itemsProcessed,
+                                         std::uint64_t itemsTotal,
+                                         const char* message,
+                                         void* userData) {
+    auto* bridge = static_cast<IoCallbackBridge*>(userData);
+    if (!bridge || !bridge->onProgress) {
+        return;
+    }
+    IoProgressUpdate upd;
+    upd.stage = stage;
+    upd.stageLabel = QString::fromUtf8(Core::Io::ioStageLabel(stage));
+    upd.percent = static_cast<int>(percent);
+    upd.itemsProcessed = itemsProcessed;
+    upd.itemsTotal = itemsTotal;
+    upd.message = message ? QString::fromUtf8(message) : QString();
+    bridge->onProgress(upd);
+}
+
+extern "C" void marcIoDiagnosticTrampoline(std::int32_t severity,
+                                           MarcIODiagnosticCode code,
+                                           MarcMeshFormat srcFormat,
+                                           MarcMeshFormat dstFormat,
+                                           const char* message,
+                                           void* userData) {
+    auto* bridge = static_cast<IoCallbackBridge*>(userData);
+    if (!bridge) {
+        return;
+    }
+    IoDiagnosticEntry entry;
+    entry.severity = static_cast<int>(severity);
+    entry.code = code;
+    entry.srcFormat = srcFormat;
+    entry.dstFormat = dstFormat;
+    entry.codeName = QString::fromUtf8(Core::Io::diagnosticCodeName(code));
+    entry.message = QString::fromStdString(Core::Io::describeDiagnostic(code, message));
+
+    if (bridge->collectedDiagnostics) {
+        bridge->collectedDiagnostics->push_back(entry);
+    }
+    if (bridge->onDiagnostic) {
+        bridge->onDiagnostic(entry);
+    }
+    if (bridge->onLog) {
+        const QString tag = (severity >= 2) ? QStringLiteral("[I/O Error]")
+                          : (severity == 1) ? QStringLiteral("[I/O Warning]")
+                                            : QStringLiteral("[I/O Info]");
+        bridge->onLog(QString("-%1 (%2): %3").arg(tag, entry.codeName, entry.message));
     }
 }
 #endif
@@ -186,9 +267,168 @@ std::vector<MarcModelSpecV2> buildV2ModelSpecs(const MarcJobRequest& request) {
     return specs;
 }
 
+std::vector<Core::Io::ModelSpecV3Input> toV3Inputs(const std::vector<MarcJobModelSpec>& models) {
+    std::vector<Core::Io::ModelSpecV3Input> inputs;
+    inputs.reserve(models.size());
+    for (const auto& m : models) {
+        Core::Io::ModelSpecV3Input in;
+        in.modelId           = m.partId;
+        in.pathUtf8          = QDir::toNativeSeparators(m.effectiveStlPath).toUtf8().toStdString();
+        in.buildConfigUtf8   = m.buildConfigPath.isEmpty()
+                                   ? std::string()
+                                   : QDir::toNativeSeparators(m.buildConfigPath).toUtf8().toStdString();
+        in.xpos              = m.explicitPlacement.xpos;
+        in.ypos              = m.explicitPlacement.ypos;
+        in.zpos              = m.explicitPlacement.zpos;
+        in.rollRad           = m.explicitPlacement.rollRad;
+        in.pitchRad          = m.explicitPlacement.pitchRad;
+        in.yawRad            = m.explicitPlacement.yawRad;
+        in.scale             = m.explicitPlacement.scale;
+        in.generateSupports  = m.generateSupports;
+        in.hasPerPartConfig  = m.hasPerPartConfig;
+        in.inputFormat       = m.inputFormat;
+        in.povAxisMode       = m.povAxisMode;
+        in.unitScaleOverride = m.unitScaleOverride;
+        inputs.push_back(std::move(in));
+    }
+    return inputs;
+}
+
+#ifdef _WIN32
+void populateConvertOutcome(const MarcConvertResult& raw,
+                            MarcErrorCode callErr,
+                            bool cancelFlag,
+                            const QString& dllLastErr,
+                            MeshConvertOutcome& out) {
+    const MarcErrorCode effectiveStatus = (callErr != MARC_S_OK) ? callErr : raw.status;
+    out.status            = effectiveStatus;
+    out.resolvedSrcFormat = raw.resolved_src_format;
+    out.resolvedDstFormat = raw.resolved_dst_format;
+    out.elapsedMs         = raw.elapsed_ms;
+    out.vertexCount       = raw.vertex_count;
+    out.triangleCount     = raw.triangle_count;
+    out.objectCount       = raw.object_count;
+    out.outputBytes       = raw.output_bytes;
+    out.warningCount      = raw.warning_count;
+    for (int k = 0; k < 3; ++k) {
+        out.bboxMin[k] = raw.bbox_min[k];
+        out.bboxMax[k] = raw.bbox_max[k];
+    }
+    out.inputUnit         = safeFromFixedUtf8(raw.input_unit, sizeof(raw.input_unit));
+    out.outputUnit        = safeFromFixedUtf8(raw.output_unit, sizeof(raw.output_unit));
+    out.resolvedOutputPath = raw.resolved_output_path ? QString::fromUtf8(raw.resolved_output_path) : QString();
+    out.summaryMessage     = raw.summary_message ? QString::fromUtf8(raw.summary_message) : QString();
+
+    if (effectiveStatus == static_cast<MarcErrorCode>(MARC_E_CANCELLED) || cancelFlag) {
+        out.cancelled = true;
+        out.succeeded = false;
+        out.errorMessage = QStringLiteral("Operation cancelled by user.");
+        return;
+    }
+
+    if (effectiveStatus == MARC_S_OK) {
+        out.succeeded = true;
+        out.cancelled = false;
+        if (out.summaryMessage.isEmpty()) {
+            out.summaryMessage = QString("Converted %1 -> %2 (%3 triangles).")
+                                     .arg(QString::fromUtf8(Core::Io::formatShortName(out.resolvedSrcFormat)))
+                                     .arg(QString::fromUtf8(Core::Io::formatShortName(out.resolvedDstFormat)))
+                                     .arg(out.triangleCount);
+        }
+    } else {
+        out.succeeded = false;
+        const QByteArray detailUtf8 = (!out.summaryMessage.isEmpty() ? out.summaryMessage : dllLastErr).toUtf8();
+        out.errorMessage = QString::fromStdString(
+            Core::Io::describeErrorCode(effectiveStatus, detailUtf8.constData()));
+    }
+}
+#endif
+
 } // namespace
 
-MarcApiService::MarcApiService() = default;
+// ============================================================================
+// MeshFormatCatalog helpers
+// ============================================================================
+
+QString MeshFormatCatalog::openDialogFilter(bool v22MultiFormatEnabled) const {
+    if (!v22MultiFormatEnabled) {
+        return QString::fromStdString(Core::Io::stlOnlyOpenFilter());
+    }
+    if (!combinedOpenFilter.isEmpty()) {
+        if (combinedOpenFilter.contains(QStringLiteral("All Files"), Qt::CaseInsensitive)) {
+            return combinedOpenFilter;
+        }
+        return combinedOpenFilter + QStringLiteral(";;All Files (*)");
+    }
+    return QString::fromStdString(Core::Io::defaultCombinedOpenFilter());
+}
+
+QStringList MeshFormatCatalog::acceptedExtensions(bool v22MultiFormatEnabled) const {
+    if (!v22MultiFormatEnabled) {
+        return {QStringLiteral("stl")};
+    }
+    QStringList exts;
+    for (const auto& f : formats) {
+        if ((f.capabilities & MARC_FMT_CAP_IMPORT) != 0u) {
+            for (const QString& e : f.extensions) {
+                const QString clean = e.trimmed().toLower();
+                if (!clean.isEmpty() && !exts.contains(clean)) {
+                    exts.push_back(clean);
+                }
+            }
+        }
+    }
+    if (exts.isEmpty()) {
+        exts = {QStringLiteral("stl"), QStringLiteral("obj"), QStringLiteral("amf"),
+                QStringLiteral("amf.xml"), QStringLiteral("3mf"), QStringLiteral("pov"),
+                QStringLiteral("inc")};
+    }
+    return exts;
+}
+
+const MeshFormatInfoDto* MeshFormatCatalog::findFormat(MarcMeshFormat fmt) const {
+    for (const auto& f : formats) {
+        if (f.format == fmt) {
+            return &f;
+        }
+    }
+    return nullptr;
+}
+
+bool MeshFormatCatalog::hasCapability(MarcMeshFormat fmt, MarcMeshFormatCaps cap) const {
+    const MeshFormatInfoDto* info = findFormat(fmt);
+    return info && ((info->capabilities & static_cast<std::uint32_t>(cap)) != 0u);
+}
+
+// ============================================================================
+// MarcApiService implementation
+// ============================================================================
+
+MarcApiService::MarcApiService()
+    : m_formatCatalog(buildStaticFallbackCatalog())
+{
+}
+
+MeshFormatCatalog MarcApiService::buildStaticFallbackCatalog() {
+    MeshFormatCatalog cat;
+    cat.fromDll = false;
+    cat.combinedOpenFilter = QString::fromStdString(Core::Io::defaultCombinedOpenFilter());
+    const auto defaults = Core::Io::defaultMeshFormatDescriptors();
+    cat.formats.reserve(defaults.size());
+    for (const auto& d : defaults) {
+        MeshFormatInfoDto dto;
+        dto.format = d.format;
+        dto.capabilities = d.capabilities;
+        dto.name = QString::fromStdString(d.name);
+        dto.primaryExtension = QString::fromStdString(d.primaryExtension);
+        for (const auto& ext : d.extensions) {
+            dto.extensions.push_back(QString::fromStdString(ext));
+        }
+        dto.dialogFilter = QString::fromStdString(d.dialogFilter);
+        cat.formats.push_back(std::move(dto));
+    }
+    return cat;
+}
 
 MarcApiCapabilities MarcApiService::ensureLoaded() {
     std::lock_guard<std::mutex> lock(m_loadMutex);
@@ -227,7 +467,7 @@ MarcApiCapabilities MarcApiService::ensureLoaded() {
     if (!mod) {
         m_caps = MarcApiCapabilities{};
         m_caps.loadError = QStringLiteral(
-            "Unable to load libmarcapi.dll (ABI v2.0 required). Ensure the rebuilt V2 libmarcapi.dll "
+            "Unable to load libmarcapi.dll (ABI v2.0+ required). Ensure libmarcapi.dll "
             "and matching MinGW UCRT64 runtime DLLs reside next to MarcSLM.exe.");
         return m_caps;
     }
@@ -251,7 +491,7 @@ MarcApiCapabilities MarcApiService::ensureLoaded() {
     syms.getSupportResults        = reinterpret_cast<PfnGetSupportResults>(resolve("get_support_results"));
     syms.freeSupportResults       = reinterpret_cast<PfnFreeSupportResults>(resolve("free_support_results"));
 
-    // Strictly enforce ABI v2.0 — never fall back to V1
+    // Strictly enforce ABI v2.0 minimum — never fall back to V1
     QStringList missing;
     if (!syms.createMarcApi)           missing << QStringLiteral("create_marc_api");
     if (!syms.destroyMarcApi)          missing << QStringLiteral("destroy_marc_api");
@@ -271,30 +511,29 @@ MarcApiCapabilities MarcApiService::ensureLoaded() {
         m_caps = MarcApiCapabilities{};
         m_caps.dllPath = loadedFrom;
         m_caps.loadError = QString(
-            "Loaded DLL '%1' is NOT ABI v2.0 (missing required V2 exports: %2). "
-            "Copy the rebuilt V2 libmarcapi.dll from D:\\Slicer-Library to D:\\SLM-Slicer\\libmarcapi.dll "
+            "Loaded DLL '%1' is NOT ABI v2.0+ (missing required V2 exports: %2). "
+            "Copy the rebuilt libmarcapi.dll from D:\\Slicer-Library to D:\\SLM-Slicer\\libmarcapi.dll "
             "and D:\\SLM-Slicer\\MarcSLM\\libmarcapi.dll.")
             .arg(loadedFrom, missing.join(", "));
         return m_caps;
     }
 
     const std::uint32_t ver = syms.getApiVersion();
-    const std::uint32_t major = (ver >> 16) & 0xFFFFu;
-    if (major < MARC_API_ABI_VERSION_MAJOR) {
+    if (!Core::Io::isAbiAtLeast(ver, 2u, 0u)) {
+        const std::uint32_t major = (ver >> 16) & 0xFFFFu;
         FreeLibrary(mod);
         g_symbols = DllSymbols{};
         m_caps = MarcApiCapabilities{};
         m_caps.dllPath = loadedFrom;
         m_caps.abiVersion = ver;
-        m_caps.loadError = QString("Loaded DLL '%1' reports ABI v%2.%3, but v%4.0+ is required.")
+        m_caps.loadError = QString("Loaded DLL '%1' reports ABI v%2.%3, but v2.0+ is required.")
                                .arg(loadedFrom)
                                .arg(major)
-                               .arg(ver & 0xFFFFu)
-                               .arg(MARC_API_ABI_VERSION_MAJOR);
+                               .arg(ver & 0xFFFFu);
         return m_caps;
     }
 
-    // Optional V2 / diagnostic exports
+    // Optional V2.0 / diagnostic exports
     syms.getLastErrorMessage      = reinterpret_cast<PfnGetLastErrorMessage>(resolve("get_last_error_message"));
     syms.registerProgressCallback = reinterpret_cast<PfnRegisterProgressCallback>(resolve("register_progress_callback"));
     syms.setUiAlertsEnabled       = reinterpret_cast<PfnSetUiAlertsEnabled>(resolve("set_ui_alerts_enabled"));
@@ -302,6 +541,19 @@ MarcApiCapabilities MarcApiService::ensureLoaded() {
     syms.setOutputDirectory       = reinterpret_cast<PfnSetOutputDirectory>(resolve("set_output_directory"));
     syms.generateSupportsForModel = reinterpret_cast<PfnGenerateSupportsForModel>(resolve("generate_supports_for_model"));
     syms.cancelCurrentOperation   = reinterpret_cast<PfnCancelCurrentOperation>(resolve("cancel_current_operation"));
+
+    // Optional V2.2 additive exports (strictly version-gated on >= 2.2)
+    if (Core::Io::isAbiAtLeast(ver, 2u, 2u)) {
+        syms.getSupportedMeshFormats      = reinterpret_cast<PfnGetSupportedMeshFormats>(resolve("get_supported_mesh_formats"));
+        syms.freeMeshFormatInfoArray      = reinterpret_cast<PfnFreeMeshFormatInfoArray>(resolve("free_mesh_format_info_array"));
+        syms.detectMeshFormat             = reinterpret_cast<PfnDetectMeshFormat>(resolve("detect_mesh_format"));
+        syms.registerIoProgressCallback   = reinterpret_cast<PfnRegisterIoProgressCallback>(resolve("register_io_progress_callback"));
+        syms.registerIoDiagnosticCallback = reinterpret_cast<PfnRegisterIoDiagnosticCallback>(resolve("register_io_diagnostic_callback"));
+        syms.convertMeshFile              = reinterpret_cast<PfnConvertMeshFile>(resolve("convert_mesh_file"));
+        syms.exportLoadedModel            = reinterpret_cast<PfnExportLoadedModel>(resolve("export_loaded_model"));
+        syms.freeConvertResult            = reinterpret_cast<PfnFreeConvertResult>(resolve("free_convert_result"));
+        syms.setModelsV3                  = reinterpret_cast<PfnSetModelsV3>(resolve("set_models_v3"));
+    }
 
     g_symbols = syms;
 
@@ -312,14 +564,81 @@ MarcApiCapabilities MarcApiService::ensureLoaded() {
         g_symbols.registerAlertCallback(&marcAlertTrampoline);
     }
 
-    m_caps.dllLoaded             = true;
-    m_caps.dllPath               = loadedFrom;
-    m_caps.abiVersion            = ver;
-    m_caps.hasOutputDirectory    = (g_symbols.setOutputDirectory != nullptr);
-    m_caps.hasSingleModelPreview = (g_symbols.generateSupportsForModel != nullptr);
-    m_caps.hasCancellation       = (g_symbols.cancelCurrentOperation != nullptr);
-    m_caps.hasProgressCallback   = (g_symbols.registerProgressCallback != nullptr);
-    m_caps.hasLastErrorMessage   = (g_symbols.getLastErrorMessage != nullptr);
+    m_caps.dllLoaded                = true;
+    m_caps.dllPath                  = loadedFrom;
+    m_caps.abiVersion               = ver;
+    m_caps.hasOutputDirectory       = (g_symbols.setOutputDirectory != nullptr);
+    m_caps.hasSingleModelPreview    = (g_symbols.generateSupportsForModel != nullptr);
+    m_caps.hasCancellation          = (g_symbols.cancelCurrentOperation != nullptr);
+    m_caps.hasProgressCallback      = (g_symbols.registerProgressCallback != nullptr);
+    m_caps.hasLastErrorMessage      = (g_symbols.getLastErrorMessage != nullptr);
+
+    m_caps.hasSetModelsV3           = (g_symbols.setModelsV3 != nullptr);
+    m_caps.hasFormatCatalog         = (g_symbols.getSupportedMeshFormats != nullptr &&
+                                       g_symbols.freeMeshFormatInfoArray != nullptr);
+    m_caps.hasDetectMeshFormat      = (g_symbols.detectMeshFormat != nullptr);
+    m_caps.hasConvertMeshFile       = (g_symbols.convertMeshFile != nullptr &&
+                                       g_symbols.freeConvertResult != nullptr);
+    m_caps.hasExportLoadedModel     = (g_symbols.exportLoadedModel != nullptr &&
+                                       g_symbols.freeConvertResult != nullptr &&
+                                       g_symbols.setModelsV3 != nullptr);
+    m_caps.hasStructuredIoCallbacks = (g_symbols.registerIoProgressCallback != nullptr &&
+                                       g_symbols.registerIoDiagnosticCallback != nullptr);
+    m_caps.hasV2_2Api               = (m_caps.hasSetModelsV3 &&
+                                       m_caps.hasFormatCatalog &&
+                                       m_caps.hasDetectMeshFormat &&
+                                       m_caps.hasConvertMeshFile &&
+                                       m_caps.hasExportLoadedModel);
+
+    // Query and cache supported mesh formats once (releasing DLL memory immediately via free_mesh_format_info_array)
+    m_formatCatalog = buildStaticFallbackCatalog();
+    if (m_caps.hasFormatCatalog) {
+        MarcMeshFormatInfoArray rawArr{};
+        const MarcErrorCode fmtErr = g_symbols.getSupportedMeshFormats(&rawArr);
+        struct FormatArrayGuard {
+            MarcMeshFormatInfoArray& arr;
+            ~FormatArrayGuard() {
+                if (arr.formats || arr.combined_open_filter) {
+                    g_symbols.freeMeshFormatInfoArray(arr);
+                    arr.formats = nullptr;
+                    arr.count = 0;
+                    arr.combined_open_filter = nullptr;
+                }
+            }
+        } guard{rawArr};
+
+        if (fmtErr == MARC_S_OK && rawArr.formats && rawArr.count > 0) {
+            MeshFormatCatalog dllCat;
+            dllCat.fromDll = true;
+            dllCat.combinedOpenFilter = rawArr.combined_open_filter
+                                            ? QString::fromUtf8(rawArr.combined_open_filter)
+                                            : QString::fromStdString(Core::Io::defaultCombinedOpenFilter());
+            dllCat.formats.reserve(rawArr.count);
+            for (std::size_t i = 0; i < rawArr.count; ++i) {
+                const MarcMeshFormatInfo& fi = rawArr.formats[i];
+                MeshFormatInfoDto dto;
+                dto.format = fi.format;
+                dto.capabilities = fi.capabilities;
+                dto.name = fi.name ? QString::fromUtf8(fi.name)
+                                   : QString::fromUtf8(Core::Io::formatShortName(fi.format));
+                dto.primaryExtension = fi.primary_extension
+                                           ? QString::fromUtf8(fi.primary_extension)
+                                           : QString::fromUtf8(Core::Io::formatPrimaryExtension(fi.format));
+                for (const std::string& ext : Core::Io::parseExtensionsCsv(fi.extensions_csv)) {
+                    dto.extensions.push_back(QString::fromStdString(ext));
+                }
+                if (dto.extensions.isEmpty() && !dto.primaryExtension.isEmpty()) {
+                    QString e = dto.primaryExtension.toLower();
+                    if (e.startsWith(QLatin1Char('.'))) e.remove(0, 1);
+                    if (!e.isEmpty()) dto.extensions.push_back(e);
+                }
+                dto.dialogFilter = fi.dialog_filter ? QString::fromUtf8(fi.dialog_filter) : QString();
+                dllCat.formats.push_back(std::move(dto));
+            }
+            m_formatCatalog = std::move(dllCat);
+        }
+    }
+    m_catalogInitialized = true;
 #else
     m_caps.loadError = QStringLiteral("Dynamic DLL loading is only implemented on Windows.");
 #endif
@@ -330,6 +649,49 @@ MarcApiCapabilities MarcApiService::ensureLoaded() {
 MarcApiCapabilities MarcApiService::capabilities() const {
     std::lock_guard<std::mutex> lock(m_loadMutex);
     return m_caps;
+}
+
+MeshFormatCatalog MarcApiService::meshFormatCatalog() {
+    ensureLoaded();
+    std::lock_guard<std::mutex> lock(m_loadMutex);
+    return m_formatCatalog;
+}
+
+bool MarcApiService::detectMeshFormat(const QString& filePath,
+                                      MarcMeshFormat& outFormat,
+                                      QString& outError) {
+    outFormat = MARC_MESH_FORMAT_AUTO;
+    outError.clear();
+
+    const QFileInfo fi(filePath);
+    if (!fi.exists() || !fi.isFile()) {
+        outError = QString("File does not exist: %1").arg(filePath);
+        return false;
+    }
+
+    const MarcApiCapabilities caps = ensureLoaded();
+#ifdef _WIN32
+    if (caps.dllLoaded && caps.hasDetectMeshFormat) {
+        std::lock_guard<std::mutex> execLock(m_execMutex);
+        const QByteArray utf8 = QDir::toNativeSeparators(fi.absoluteFilePath()).toUtf8();
+        MarcMeshFormat detected = MARC_MESH_FORMAT_AUTO;
+        const MarcErrorCode err = g_symbols.detectMeshFormat(utf8.constData(), &detected);
+        if (err == MARC_S_OK && detected != MARC_MESH_FORMAT_AUTO) {
+            outFormat = detected;
+            return true;
+        }
+        const QByteArray lastErr = queryDllLastError().toUtf8();
+        outError = QString::fromStdString(Core::Io::describeErrorCode(err, lastErr.constData()));
+        return false;
+    }
+#endif
+
+    outFormat = Core::Io::inferFormatFromPath(fi.absoluteFilePath().toUtf8().toStdString());
+    if (outFormat == MARC_MESH_FORMAT_AUTO) {
+        outError = QString("Unrecognized 3D mesh extension: '%1'").arg(fi.fileName());
+        return false;
+    }
+    return true;
 }
 
 QString MarcApiService::queryDllLastError() const {
@@ -360,7 +722,7 @@ bool MarcApiService::loadSupportPolyDataFromStl(const QString& stlPath,
                                                 QString& outError) {
     const QFileInfo fi(stlPath);
     if (!fi.exists() || !fi.isFile() || fi.size() == 0) {
-        outError = QString("Support STL file not found or empty: %1").arg(stlPath);
+        outError = QString("Mesh STL file not found or empty: %1").arg(stlPath);
         return false;
     }
 
@@ -370,7 +732,7 @@ bool MarcApiService::loadSupportPolyDataFromStl(const QString& stlPath,
 
     vtkPolyData* raw = reader->GetOutput();
     if (!raw || raw->GetNumberOfPoints() == 0 || raw->GetNumberOfCells() == 0) {
-        outError = QString("Support STL contains 0 triangles: %1").arg(fi.fileName());
+        outError = QString("STL file contains 0 triangles: %1").arg(fi.fileName());
         return false;
     }
 
@@ -534,7 +896,7 @@ MarcJobOutcome MarcApiService::runSliceJob(const MarcJobRequest& request,
     const MarcApiCapabilities caps = ensureLoaded();
     if (!caps.dllLoaded) {
         outcome.errorMessage = caps.loadError;
-        emitLog(QString("-DLL V2 Requirement Error: %1").arg(caps.loadError));
+        emitLog(QString("-DLL Requirement Error: %1").arg(caps.loadError));
         return outcome;
     }
 
@@ -574,6 +936,12 @@ MarcJobOutcome MarcApiService::runSliceJob(const MarcJobRequest& request,
     }
     HandleGuard guard{this, handle};
 
+    IoCallbackBridge ioBridge{};
+    ioBridge.onLog = emitLog;
+    if (caps.hasStructuredIoCallbacks) {
+        g_symbols.registerIoDiagnosticCallback(handle, &marcIoDiagnosticTrampoline, &ioBridge);
+    }
+
     if (g_symbols.registerProgressCallback) {
         g_symbols.registerProgressCallback(handle, &marcProgressTrampoline);
     }
@@ -589,15 +957,38 @@ MarcJobOutcome MarcApiService::runSliceJob(const MarcJobRequest& request,
         return outcome;
     }
 
-    const std::vector<MarcModelSpecV2> specs = buildV2ModelSpecs(request);
-    MarcModelSpecArrayV2 arr{specs.data(), specs.size()};
-    err = g_symbols.setModelsV2(handle, arr);
-    if (err != MARC_S_OK) {
-        outcome.errorMessage = QString("set_models_v2 failed: %1").arg(queryDllLastError());
-        emitLog(QString("-Models loading failed: %1").arg(outcome.errorMessage));
-        return outcome;
+    if (caps.hasSetModelsV3) {
+        Core::Io::ModelSpecV3Batch v3Batch;
+        v3Batch.populate(toV3Inputs(request.models), request.placementMode);
+        err = g_symbols.setModelsV3(handle, v3Batch.asArray());
+        if (err != MARC_S_OK) {
+            const QByteArray lastErr = queryDllLastError().toUtf8();
+            outcome.errorMessage = QString("set_models_v3 failed: %1")
+                                       .arg(QString::fromStdString(Core::Io::describeErrorCode(err, lastErr.constData())));
+            emitLog(QString("-Models loading failed: %1").arg(outcome.errorMessage));
+            return outcome;
+        }
+        emitLog(QStringLiteral("-Models loading succeeded (ABI v2.2 set_models_v3)."));
+    } else {
+        for (const auto& m : request.models) {
+            if (m.inputFormat != MARC_MESH_FORMAT_AUTO && m.inputFormat != MARC_MESH_FORMAT_STL) {
+                outcome.errorMessage = QString("Model '%1' (%2) requires libmarcapi.dll ABI v2.2+.")
+                                           .arg(m.partName,
+                                                QString::fromUtf8(Core::Io::formatShortName(m.inputFormat)));
+                emitLog(QString("-%1").arg(outcome.errorMessage));
+                return outcome;
+            }
+        }
+        const std::vector<MarcModelSpecV2> specs = buildV2ModelSpecs(request);
+        MarcModelSpecArrayV2 arr{specs.data(), specs.size()};
+        err = g_symbols.setModelsV2(handle, arr);
+        if (err != MARC_S_OK) {
+            outcome.errorMessage = QString("set_models_v2 failed: %1").arg(queryDllLastError());
+            emitLog(QString("-Models loading failed: %1").arg(outcome.errorMessage));
+            return outcome;
+        }
+        emitLog(QStringLiteral("-Models loading succeeded (ABI v2.0 fallback)."));
     }
-    emitLog(QStringLiteral("-Models loading succeeded (ABI v2.0)."));
 
     const QString cfgPath = !request.configJsonPath.isEmpty() ? request.configJsonPath : request.stylesJsonPath;
     if (!cfgPath.isEmpty()) {
@@ -617,29 +1008,35 @@ MarcJobOutcome MarcApiService::runSliceJob(const MarcJobRequest& request,
     }
 
     err = g_symbols.updateModel(handle);
-    if (err == MARC_E_CANCELLED || m_cancelRequested.load()) {
+    if (err == static_cast<MarcErrorCode>(MARC_E_CANCELLED) || m_cancelRequested.load()) {
         outcome.cancelled = true;
         return outcome;
     }
     if (err != MARC_S_OK) {
-        outcome.errorMessage = QString("update_model failed: %1").arg(queryDllLastError());
+        const QByteArray lastErr = queryDllLastError().toUtf8();
+        outcome.errorMessage = QString("update_model failed: %1")
+                                   .arg(QString::fromStdString(Core::Io::describeErrorCode(err, lastErr.constData())));
         emitLog(QString("-Model updating failed: %1").arg(outcome.errorMessage));
         return outcome;
     }
     emitLog(QStringLiteral("-Model updating succeeded."));
 
     err = g_symbols.exportSlmFile(handle);
-    if (err == MARC_E_CANCELLED || m_cancelRequested.load()) {
+    if (err == static_cast<MarcErrorCode>(MARC_E_CANCELLED) || m_cancelRequested.load()) {
         outcome.cancelled = true;
         return outcome;
     }
     if (err != MARC_S_OK) {
-        outcome.errorMessage = QString("export_slm_file failed: %1").arg(queryDllLastError());
+        const QByteArray lastErr = queryDllLastError().toUtf8();
+        outcome.errorMessage = QString("export_slm_file failed: %1")
+                                   .arg(QString::fromStdString(Core::Io::describeErrorCode(err, lastErr.constData())));
         emitLog(QString("-Model slicing failed: %1").arg(outcome.errorMessage));
         return outcome;
     }
 
-    emitLog(QStringLiteral("-Model sliced and exported successfully (ABI v2.0)."));
+    emitLog(caps.hasSetModelsV3
+                ? QStringLiteral("-Model sliced and exported successfully (ABI v2.2).")
+                : QStringLiteral("-Model sliced and exported successfully (ABI v2.0)."));
     collectSupportResults(handle, request, outcome);
     outcome.succeeded = true;
 #endif
@@ -663,7 +1060,7 @@ MarcJobOutcome MarcApiService::runSupportPreviewJob(const MarcJobRequest& reques
     const MarcApiCapabilities caps = ensureLoaded();
     if (!caps.dllLoaded) {
         outcome.errorMessage = caps.loadError;
-        emitLog(QString("-DLL V2 Requirement Error: %1").arg(caps.loadError));
+        emitLog(QString("-DLL Requirement Error: %1").arg(caps.loadError));
         return outcome;
     }
 
@@ -701,6 +1098,12 @@ MarcJobOutcome MarcApiService::runSupportPreviewJob(const MarcJobRequest& reques
     }
     HandleGuard guard{this, handle};
 
+    IoCallbackBridge ioBridge{};
+    ioBridge.onLog = emitLog;
+    if (caps.hasStructuredIoCallbacks) {
+        g_symbols.registerIoDiagnosticCallback(handle, &marcIoDiagnosticTrampoline, &ioBridge);
+    }
+
     if (g_symbols.registerProgressCallback) {
         g_symbols.registerProgressCallback(handle, &marcProgressTrampoline);
     }
@@ -715,12 +1118,24 @@ MarcJobOutcome MarcApiService::runSupportPreviewJob(const MarcJobRequest& reques
         return outcome;
     }
 
-    const std::vector<MarcModelSpecV2> specs = buildV2ModelSpecs(request);
-    MarcModelSpecArrayV2 arr{specs.data(), specs.size()};
-    err = g_symbols.setModelsV2(handle, arr);
-    if (err != MARC_S_OK) {
-        outcome.errorMessage = QString("set_models_v2 failed: %1").arg(queryDllLastError());
-        return outcome;
+    if (caps.hasSetModelsV3) {
+        Core::Io::ModelSpecV3Batch v3Batch;
+        v3Batch.populate(toV3Inputs(request.models), request.placementMode);
+        err = g_symbols.setModelsV3(handle, v3Batch.asArray());
+        if (err != MARC_S_OK) {
+            const QByteArray lastErr = queryDllLastError().toUtf8();
+            outcome.errorMessage = QString("set_models_v3 failed: %1")
+                                       .arg(QString::fromStdString(Core::Io::describeErrorCode(err, lastErr.constData())));
+            return outcome;
+        }
+    } else {
+        const std::vector<MarcModelSpecV2> specs = buildV2ModelSpecs(request);
+        MarcModelSpecArrayV2 arr{specs.data(), specs.size()};
+        err = g_symbols.setModelsV2(handle, arr);
+        if (err != MARC_S_OK) {
+            outcome.errorMessage = QString("set_models_v2 failed: %1").arg(queryDllLastError());
+            return outcome;
+        }
     }
 
     const QString cfgPath = !request.configJsonPath.isEmpty() ? request.configJsonPath : request.stylesJsonPath;
@@ -734,12 +1149,14 @@ MarcJobOutcome MarcApiService::runSupportPreviewJob(const MarcJobRequest& reques
     }
 
     err = g_symbols.updateModel(handle);
-    if (err == MARC_E_CANCELLED || m_cancelRequested.load()) {
+    if (err == static_cast<MarcErrorCode>(MARC_E_CANCELLED) || m_cancelRequested.load()) {
         outcome.cancelled = true;
         return outcome;
     }
     if (err != MARC_S_OK) {
-        outcome.errorMessage = QString("update_model failed: %1").arg(queryDllLastError());
+        const QByteArray lastErr = queryDllLastError().toUtf8();
+        outcome.errorMessage = QString("update_model failed: %1")
+                                   .arg(QString::fromStdString(Core::Io::describeErrorCode(err, lastErr.constData())));
         return outcome;
     }
 
@@ -749,12 +1166,14 @@ MarcJobOutcome MarcApiService::runSupportPreviewJob(const MarcJobRequest& reques
         err = g_symbols.generateSupportsPreview(handle);
     }
 
-    if (err == MARC_E_CANCELLED || m_cancelRequested.load()) {
+    if (err == static_cast<MarcErrorCode>(MARC_E_CANCELLED) || m_cancelRequested.load()) {
         outcome.cancelled = true;
         return outcome;
     }
     if (err != MARC_S_OK) {
-        outcome.errorMessage = QString("generate_supports_preview failed: %1").arg(queryDllLastError());
+        const QByteArray lastErr = queryDllLastError().toUtf8();
+        outcome.errorMessage = QString("generate_supports_preview failed: %1")
+                                   .arg(QString::fromStdString(Core::Io::describeErrorCode(err, lastErr.constData())));
         return outcome;
     }
 
@@ -763,6 +1182,233 @@ MarcJobOutcome MarcApiService::runSupportPreviewJob(const MarcJobRequest& reques
     if (!outcome.succeeded && outcome.errorMessage.isEmpty()) {
         outcome.errorMessage = QStringLiteral("DLL returned 0 support results.");
     }
+#endif
+    return outcome;
+}
+
+MeshConvertOutcome MarcApiService::runConvertFileJob(const MeshConvertRequest& request,
+                                                     const IoProgressSink& onProgress,
+                                                     const IoDiagnosticSink& onDiagnostic) {
+    std::lock_guard<std::mutex> execLock(m_execMutex);
+    m_cancelRequested.store(false);
+
+    MeshConvertOutcome outcome;
+    const MarcApiCapabilities caps = ensureLoaded();
+    if (!caps.dllLoaded) {
+        outcome.errorMessage = caps.loadError;
+        return outcome;
+    }
+    if (!caps.hasConvertMeshFile) {
+        outcome.status = static_cast<MarcErrorCode>(MARC_E_NOTIMPL);
+        outcome.errorMessage = QStringLiteral(
+            "Mesh conversion requires libmarcapi.dll ABI v2.2+ (convert_mesh_file is not exported by the loaded DLL).");
+        return outcome;
+    }
+    if (request.inputPath.trimmed().isEmpty() || request.outputPath.trimmed().isEmpty()) {
+        outcome.status = static_cast<MarcErrorCode>(MARC_E_INVALID);
+        outcome.errorMessage = QStringLiteral("Both source and destination file paths are required.");
+        return outcome;
+    }
+
+#ifdef _WIN32
+    MarcHandle handle = g_symbols.createMarcApi(200.0f, 200.0f, 5.0f);
+    if (!handle) {
+        outcome.errorMessage = QStringLiteral("create_marc_api returned NULL handle.");
+        return outcome;
+    }
+
+    struct HandleGuard {
+        MarcApiService* self;
+        MarcHandle h;
+        ~HandleGuard() {
+            {
+                std::lock_guard<std::mutex> lk(self->m_handleMutex);
+                if (self->m_activeHandle == h) {
+                    self->m_activeHandle = nullptr;
+                }
+            }
+            g_symbols.destroyMarcApi(h);
+        }
+    };
+
+    {
+        std::lock_guard<std::mutex> lk(m_handleMutex);
+        m_activeHandle = handle;
+    }
+    HandleGuard guard{this, handle};
+
+    IoCallbackBridge bridge{};
+    bridge.onProgress = onProgress;
+    bridge.onDiagnostic = onDiagnostic;
+    bridge.collectedDiagnostics = &outcome.diagnostics;
+
+    MarcConvertOptions opts{};
+    opts.struct_size         = static_cast<std::uint32_t>(sizeof(MarcConvertOptions));
+    opts.src_format          = request.srcFormat;
+    opts.dst_format          = request.dstFormat;
+    opts.flags               = request.flags;
+    opts.pov_axis_mode       = request.povAxisMode;
+    opts.unit_scale_override = request.unitScaleOverride;
+    opts.progress_cb         = &marcIoProgressTrampoline;
+    opts.diagnostic_cb       = &marcIoDiagnosticTrampoline;
+    opts.user_data           = &bridge;
+
+    MarcConvertResult rawRes{};
+    rawRes.struct_size = static_cast<std::uint32_t>(sizeof(MarcConvertResult));
+    struct ConvertResultGuard {
+        MarcConvertResult& r;
+        ~ConvertResultGuard() {
+            g_symbols.freeConvertResult(&r);
+        }
+    } resGuard{rawRes};
+
+    const QByteArray inUtf8  = QDir::toNativeSeparators(request.inputPath).toUtf8();
+    const QByteArray outUtf8 = QDir::toNativeSeparators(request.outputPath).toUtf8();
+
+    const MarcErrorCode err = g_symbols.convertMeshFile(
+        handle,
+        inUtf8.constData(),
+        outUtf8.constData(),
+        &opts,
+        &rawRes);
+
+    populateConvertOutcome(rawRes, err, m_cancelRequested.load(), queryDllLastError(), outcome);
+#endif
+    return outcome;
+}
+
+MeshConvertOutcome MarcApiService::runExportLoadedModelJob(const LoadedModelExportRequest& request,
+                                                           const IoProgressSink& onProgress,
+                                                           const IoDiagnosticSink& onDiagnostic) {
+    std::lock_guard<std::mutex> execLock(m_execMutex);
+    m_cancelRequested.store(false);
+
+    MeshConvertOutcome outcome;
+    const MarcApiCapabilities caps = ensureLoaded();
+    if (!caps.dllLoaded) {
+        outcome.errorMessage = caps.loadError;
+        return outcome;
+    }
+    if (!caps.hasExportLoadedModel) {
+        outcome.status = static_cast<MarcErrorCode>(MARC_E_NOTIMPL);
+        outcome.errorMessage = QStringLiteral(
+            "Loaded-model export requires libmarcapi.dll ABI v2.2+ (export_loaded_model is not exported by the loaded DLL).");
+        return outcome;
+    }
+    if (request.outputPath.trimmed().isEmpty()) {
+        outcome.status = static_cast<MarcErrorCode>(MARC_E_INVALID);
+        outcome.errorMessage = QStringLiteral("Destination export path is required.");
+        return outcome;
+    }
+
+#ifdef _WIN32
+    MarcHandle handle = g_symbols.createMarcApi(request.bedWidthMm, request.bedDepthMm, request.spacingMm);
+    if (!handle) {
+        outcome.errorMessage = QStringLiteral("create_marc_api returned NULL handle.");
+        return outcome;
+    }
+
+    struct HandleGuard {
+        MarcApiService* self;
+        MarcHandle h;
+        ~HandleGuard() {
+            {
+                std::lock_guard<std::mutex> lk(self->m_handleMutex);
+                if (self->m_activeHandle == h) {
+                    self->m_activeHandle = nullptr;
+                }
+            }
+            g_symbols.destroyMarcApi(h);
+        }
+    };
+
+    {
+        std::lock_guard<std::mutex> lk(m_handleMutex);
+        m_activeHandle = handle;
+    }
+    HandleGuard guard{this, handle};
+
+    IoCallbackBridge bridge{};
+    bridge.onProgress = onProgress;
+    bridge.onDiagnostic = onDiagnostic;
+    bridge.collectedDiagnostics = &outcome.diagnostics;
+    if (caps.hasStructuredIoCallbacks) {
+        g_symbols.registerIoProgressCallback(handle, &marcIoProgressTrampoline, &bridge);
+        g_symbols.registerIoDiagnosticCallback(handle, &marcIoDiagnosticTrampoline, &bridge);
+    }
+
+    MarcErrorCode err = g_symbols.setPlacementMode(handle, request.placementMode);
+    if (err != MARC_S_OK) {
+        outcome.status = err;
+        const QByteArray lastErr = queryDllLastError().toUtf8();
+        outcome.errorMessage = QString("set_placement_mode failed: %1")
+                                   .arg(QString::fromStdString(Core::Io::describeErrorCode(err, lastErr.constData())));
+        return outcome;
+    }
+
+    Core::Io::ModelSpecV3Batch v3Batch;
+    v3Batch.populate(toV3Inputs({request.model}), request.placementMode);
+    err = g_symbols.setModelsV3(handle, v3Batch.asArray());
+    if (err != MARC_S_OK) {
+        outcome.status = err;
+        const QByteArray lastErr = queryDllLastError().toUtf8();
+        outcome.errorMessage = QString("set_models_v3 failed: %1")
+                                   .arg(QString::fromStdString(Core::Io::describeErrorCode(err, lastErr.constData())));
+        return outcome;
+    }
+
+    const QString cfgPath = !request.globalConfigJsonPath.isEmpty()
+                                ? request.globalConfigJsonPath
+                                : request.model.buildConfigPath;
+    if (!cfgPath.isEmpty()) {
+        const QByteArray cfgUtf8 = QDir::toNativeSeparators(cfgPath).toUtf8();
+        g_symbols.setConfigJson(handle, cfgUtf8.constData());
+    }
+
+    err = g_symbols.updateModel(handle);
+    if (err == static_cast<MarcErrorCode>(MARC_E_CANCELLED) || m_cancelRequested.load()) {
+        outcome.cancelled = true;
+        outcome.status = static_cast<MarcErrorCode>(MARC_E_CANCELLED);
+        outcome.errorMessage = QStringLiteral("Operation cancelled by user.");
+        return outcome;
+    }
+    if (err != MARC_S_OK) {
+        outcome.status = err;
+        const QByteArray lastErr = queryDllLastError().toUtf8();
+        outcome.errorMessage = QString("update_model failed: %1")
+                                   .arg(QString::fromStdString(Core::Io::describeErrorCode(err, lastErr.constData())));
+        return outcome;
+    }
+
+    MarcConvertOptions opts{};
+    opts.struct_size         = static_cast<std::uint32_t>(sizeof(MarcConvertOptions));
+    opts.src_format          = request.model.inputFormat;
+    opts.dst_format          = request.dstFormat;
+    opts.flags               = request.flags;
+    opts.pov_axis_mode       = request.povAxisMode;
+    opts.unit_scale_override = request.unitScaleOverride;
+    opts.progress_cb         = &marcIoProgressTrampoline;
+    opts.diagnostic_cb       = &marcIoDiagnosticTrampoline;
+    opts.user_data           = &bridge;
+
+    MarcConvertResult rawRes{};
+    rawRes.struct_size = static_cast<std::uint32_t>(sizeof(MarcConvertResult));
+    struct ConvertResultGuard {
+        MarcConvertResult& r;
+        ~ConvertResultGuard() {
+            g_symbols.freeConvertResult(&r);
+        }
+    } resGuard{rawRes};
+
+    const QByteArray outUtf8 = QDir::toNativeSeparators(request.outputPath).toUtf8();
+    err = g_symbols.exportLoadedModel(
+        handle,
+        request.model.partId,
+        outUtf8.constData(),
+        &opts,
+        &rawRes);
+
+    populateConvertOutcome(rawRes, err, m_cancelRequested.load(), queryDllLastError(), outcome);
 #endif
     return outcome;
 }

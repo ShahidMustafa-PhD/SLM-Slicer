@@ -6,6 +6,8 @@ add_library(MarcInfrastructure STATIC
     MarcDllAdapter.cpp
     MarcApiService.cpp
     MarcApiService.hpp
+    io/PreviewProxyCache.cpp
+    io/PreviewProxyCache.hpp
     config/JsoncConfigReader.cpp
     config/JsoncConfigReader.hpp
     scene/BuildPlateScene.cpp
@@ -91,6 +93,7 @@ if(MSVC)
     )
     set_source_files_properties(
         MarcApiService.cpp
+        io/PreviewProxyCache.cpp
         config/JsoncConfigReader.cpp
         scene/BuildPlateScene.cpp
         scene/SupportPreviewController.cpp

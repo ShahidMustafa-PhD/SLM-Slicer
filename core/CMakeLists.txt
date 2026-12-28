@@ -8,6 +8,7 @@ add_library(MarcCore STATIC
     config/JsoncStripper.cpp
     config/BuildConfigSchema.cpp
     config/BuildConfig.cpp
+    io/MarcMeshIoContract.cpp
     svg/SvgLayerParser.cpp
     svg/OuterPerimeterExtractor.cpp
     
@@ -28,6 +29,7 @@ if(MSVC)
         config/JsoncStripper.cpp
         config/BuildConfigSchema.cpp
         config/BuildConfig.cpp
+        io/MarcMeshIoContract.cpp
         svg/SvgLayerParser.cpp
         svg/OuterPerimeterExtractor.cpp
         PROPERTIES COMPILE_OPTIONS "/W4"

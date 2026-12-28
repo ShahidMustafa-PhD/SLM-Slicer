@@ -1,5 +1,6 @@
 #include "SceneObjectListWidget.hpp"
 #include "../theme/ThemeManager.hpp"
+#include "../../core/io/MarcMeshIoContract.hpp"
 
 #include "../commands/SceneCommands.hpp"
 
@@ -33,11 +34,11 @@ SceneObjectListWidget::SceneObjectListWidget(Scene::BuildPlateScene* scene,
     layout->setSpacing(6);
 
     auto* buttons = new QHBoxLayout();
-    auto* addButton = new QPushButton(tr("Add STL"), this);
+    auto* addButton = new QPushButton(tr("Add Model"), this);
     auto* duplicateButton = new QPushButton(tr("Duplicate"), this);
     auto* deleteButton = new QPushButton(tr("Delete"), this);
     auto* arrangeButton = new QPushButton(tr("Auto-Arrange"), this);
-    addButton->setToolTip(tr("Import one or more STL models"));
+    addButton->setToolTip(tr("Import one or more 3D models (STL, OBJ, AMF, 3MF, POV)"));
     duplicateButton->setShortcut(QKeySequence(QStringLiteral("Ctrl+D")));
     deleteButton->setShortcut(QKeySequence::Delete);
     buttons->addWidget(addButton);
@@ -119,6 +120,23 @@ SceneObjectListWidget::SceneObjectListWidget(Scene::BuildPlateScene* scene,
         }
         QAction* loadSupStl = menu.addAction(tr("Load Support STL..."));
         menu.addSeparator();
+        QAction* actExportDlg = nullptr;
+        QAction* actExportStl = nullptr;
+        QAction* actExportObj = nullptr;
+        QAction* actExportAmf = nullptr;
+        QAction* actExport3mf = nullptr;
+        QAction* actExportPov = nullptr;
+        if (ids.size() == 1 && m_exportLoadedEnabled) {
+            QMenu* exportMenu = menu.addMenu(tr("Export Model As"));
+            actExportDlg = exportMenu->addAction(tr("Configure && Export..."));
+            exportMenu->addSeparator();
+            actExportStl = exportMenu->addAction(tr("Export as STL (.stl)..."));
+            actExportObj = exportMenu->addAction(tr("Export as OBJ (.obj)..."));
+            actExportAmf = exportMenu->addAction(tr("Export as AMF (.amf)..."));
+            actExport3mf = exportMenu->addAction(tr("Export as 3MF (.3mf)..."));
+            actExportPov = exportMenu->addAction(tr("Export as POV (.pov)..."));
+            menu.addSeparator();
+        }
         QAction* duplicate = menu.addAction(tr("Duplicate"));
         QAction* focus = menu.addAction(tr("Focus Camera"));
         QAction* reset = menu.addAction(tr("Reset Transform"));
@@ -178,6 +196,18 @@ SceneObjectListWidget::SceneObjectListWidget(Scene::BuildPlateScene* scene,
             if (!stl.isEmpty()) {
                 emit loadSupportStlForPartRequested(primaryId, stl);
             }
+        } else if (actExportDlg && chosen == actExportDlg) {
+            emit exportPartRequested(primaryId, static_cast<int>(MARC_MESH_FORMAT_AUTO));
+        } else if (actExportStl && chosen == actExportStl) {
+            emit exportPartRequested(primaryId, static_cast<int>(MARC_MESH_FORMAT_STL));
+        } else if (actExportObj && chosen == actExportObj) {
+            emit exportPartRequested(primaryId, static_cast<int>(MARC_MESH_FORMAT_OBJ));
+        } else if (actExportAmf && chosen == actExportAmf) {
+            emit exportPartRequested(primaryId, static_cast<int>(MARC_MESH_FORMAT_AMF));
+        } else if (actExport3mf && chosen == actExport3mf) {
+            emit exportPartRequested(primaryId, static_cast<int>(MARC_MESH_FORMAT_3MF));
+        } else if (actExportPov && chosen == actExportPov) {
+            emit exportPartRequested(primaryId, static_cast<int>(MARC_MESH_FORMAT_POV));
         } else if (chosen == duplicate) {
             duplicateSelection();
         } else if (chosen == focus) {
@@ -244,6 +274,9 @@ void SceneObjectListWidget::rebuild() {
         if (part->validation.hasWarning()) {
             label.prepend(QStringLiteral("! "));
         }
+        if (part->inputFormat != MARC_MESH_FORMAT_STL && part->inputFormat != MARC_MESH_FORMAT_AUTO) {
+            label.append(QString(" [%1]").arg(QString::fromUtf8(Core::Io::formatShortName(part->inputFormat))));
+        }
         if (part->hasCustomConfig()) {
             label.append(QString(" [Cfg:%1]").arg(part->customOverrideCount()));
         }
@@ -276,7 +309,15 @@ void SceneObjectListWidget::rebuild() {
         item->setFlags(item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable);
         item->setCheckState(0, part->visible ? Qt::Checked : Qt::Unchecked);
 
-        QString tip = QString("STL: %1").arg(part->sourceFilePath);
+        QString tip = QString("Format: %1 | Source: %2")
+                          .arg(QString::fromUtf8(Core::Io::formatShortName(part->inputFormat)),
+                               part->sourceFilePath);
+        if (part->unitScaleOverride > 0.0) {
+            tip += QString("\nUnit Scale Override: x%1 -> mm").arg(part->unitScaleOverride, 0, 'g', 5);
+        }
+        if (part->inputFormat == MARC_MESH_FORMAT_POV) {
+            tip += QString("\nPOV Axis: %1").arg(QString::fromUtf8(Core::Io::povAxisModeLabel(part->povAxisMode)));
+        }
         if (part->hasCustomConfig()) {
             QStringList keys;
             for (const auto& kv : part->configOverrides) {
@@ -313,10 +354,21 @@ void SceneObjectListWidget::syncSelection() {
     m_syncing = false;
 }
 
+void SceneObjectListWidget::setOpenDialogFilter(const QString& filter) {
+    m_openDialogFilter = filter;
+}
+
+void SceneObjectListWidget::setExportLoadedEnabled(bool enabled) {
+    m_exportLoadedEnabled = enabled;
+}
+
 void SceneObjectListWidget::addFiles() {
     const QString startDir = m_scene ? m_scene->activeModelDirectory() : QString();
+    const QString filter = m_openDialogFilter.isEmpty()
+                               ? QString::fromStdString(Core::Io::stlOnlyOpenFilter())
+                               : m_openDialogFilter;
     const QStringList paths = QFileDialog::getOpenFileNames(
-        this, tr("Import STL Models"), startDir, tr("STL Files (*.stl)"));
+        this, tr("Import 3D Models"), startDir, filter);
     if (!paths.isEmpty()) {
         emit importFilesRequested(paths);
     }
@@ -336,6 +388,7 @@ void SceneObjectListWidget::duplicateSelection() {
         const double offset = original ? original->worldBounds.size()[0] + 5.0 : 10.0;
         copy.id = 0;
         copy.name += tr(" copy");
+        copy.previewProxyStlPath.clear();
         copy.transform.translation[0] += offset;
         copies.push_back(std::move(copy));
     }

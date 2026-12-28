@@ -19,6 +19,154 @@
 
 #include "../core/scene/TransformMath.hpp"
 
+namespace {
+
+using MarcSLM::Core::Io::formatShortName;
+using MarcSLM::Core::Io::inferFormatFromPath;
+using MarcSLM::Core::Io::isFormatExtensionMismatched;
+
+struct PreparedImport {
+    QString sourcePath;
+    bool ok = false;
+    bool usedDllConversion = false;
+    MarcSLM::Scene::PartSnapshot snapshot;
+    QString error;
+    QStringList logLines;
+    QString proxyPath;
+};
+
+/**
+ * @brief Worker-thread helper: sniffs format, generates a bit-exact binary STL preview proxy
+ *        (never applying CENTER_XY / DROP_TO_Z0) when required, and reads the mesh into a snapshot.
+ */
+PreparedImport prepareImportSnapshot(MarcSLM::Infrastructure::MarcApiService* api,
+                                     MarcSLM::Infrastructure::PreviewProxyCache* proxyCache,
+                                     const QString& sourcePath,
+                                     bool allowMultiFormat,
+                                     MarcPovAxisMode povAxisMode,
+                                     double unitScaleOverride) {
+    PreparedImport result;
+    result.sourcePath = sourcePath;
+
+    const QFileInfo fi(sourcePath);
+    if (!fi.exists() || !fi.isFile()) {
+        result.error = QStringLiteral("File does not exist: %1").arg(sourcePath);
+        return result;
+    }
+    if (fi.size() <= 0) {
+        result.error = QStringLiteral("File is empty (0 bytes): %1").arg(fi.fileName());
+        return result;
+    }
+    const QString absolute = QDir::toNativeSeparators(fi.absoluteFilePath());
+    const std::string utf8Path = absolute.toUtf8().toStdString();
+
+    MarcMeshFormat detected = MARC_MESH_FORMAT_AUTO;
+    if (allowMultiFormat && api) {
+        QString detectError;
+        if (!api->detectMeshFormat(absolute, detected, detectError)) {
+            detected = inferFormatFromPath(utf8Path);
+            if (detected == MARC_MESH_FORMAT_AUTO) {
+                result.error = detectError.isEmpty()
+                                   ? QStringLiteral("Unsupported 3D mesh format: %1").arg(fi.fileName())
+                                   : detectError;
+                return result;
+            }
+            result.logLines << QStringLiteral("[Warning] Format sniff failed for '%1': %2")
+                                   .arg(fi.fileName(), detectError);
+        }
+    } else {
+        detected = inferFormatFromPath(utf8Path);
+    }
+    if (detected == MARC_MESH_FORMAT_AUTO) {
+        detected = MARC_MESH_FORMAT_STL;
+    }
+
+    if (isFormatExtensionMismatched(utf8Path, detected)) {
+        result.logLines << QStringLiteral(
+                               "[Warning] FORMAT_MISMATCH (MARC_DIAG_FORMAT_MISMATCH): '%1' extension does not "
+                               "match sniffed content; importing as %2.")
+                               .arg(fi.fileName(), QString::fromUtf8(formatShortName(detected)));
+    }
+
+    if (!allowMultiFormat && detected != MARC_MESH_FORMAT_STL) {
+        result.error = QStringLiteral(
+                           "Importing %1 files requires libmarcapi.dll ABI v2.2+; the loaded DLL supports STL only.")
+                           .arg(QString::fromUtf8(formatShortName(detected)));
+        return result;
+    }
+
+    const bool needsProxy = (detected != MARC_MESH_FORMAT_STL) || (unitScaleOverride > 0.0);
+    QString proxyPath;
+    QString stlToRead = absolute;
+
+    if (needsProxy) {
+        if (!api || !proxyCache) {
+            result.error = QStringLiteral("Preview proxy conversion requires the ABI v2.2 slicer DLL.");
+            return result;
+        }
+        QString allocError;
+        proxyPath = proxyCache->allocateProxyStlPath(allocError);
+        if (proxyPath.isEmpty()) {
+            result.error = allocError.isEmpty()
+                               ? QStringLiteral("Unable to allocate a temporary preview proxy file.")
+                               : allocError;
+            return result;
+        }
+
+        MarcSLM::Infrastructure::MeshConvertRequest request;
+        request.inputPath = absolute;
+        request.outputPath = proxyPath;
+        request.srcFormat = detected;
+        request.dstFormat = MARC_MESH_FORMAT_STL;
+        // Parity rule: binary STL proxy without CENTER_XY / DROP_TO_Z0 keeps vertex coordinates
+        // bit-identical to set_models_v3() ingestion inside the DLL.
+        request.flags = MARC_CONV_FLAG_OVERWRITE_EXISTING | MARC_CONV_FLAG_CREATE_PARENT_DIRS;
+        request.povAxisMode = povAxisMode;
+        request.unitScaleOverride = unitScaleOverride;
+
+        auto onDiagnostic = [&result](const MarcSLM::Infrastructure::IoDiagnosticEntry& diag) {
+            const QString tag = (diag.severity >= 2) ? QStringLiteral("[Error]")
+                              : (diag.severity == 1) ? QStringLiteral("[Warning]")
+                                                     : QStringLiteral("[Info]");
+            result.logLines << QStringLiteral("%1 %2: %3").arg(tag, diag.codeName, diag.message);
+        };
+
+        result.usedDllConversion = true;
+        const auto outcome = api->runConvertFileJob(request, {}, onDiagnostic);
+        if (!outcome.succeeded) {
+            proxyCache->releaseProxyFile(proxyPath);
+            result.error = outcome.errorMessage.isEmpty()
+                               ? QStringLiteral("Preview conversion failed for '%1'.").arg(fi.fileName())
+                               : outcome.errorMessage;
+            return result;
+        }
+        stlToRead = proxyPath;
+    }
+
+    QString buildError;
+    if (!MarcSLM::Scene::BuildPlateScene::buildSnapshotFromStlFile(
+            absolute,
+            stlToRead,
+            detected,
+            povAxisMode,
+            unitScaleOverride,
+            needsProxy ? proxyPath : QString(),
+            result.snapshot,
+            buildError)) {
+        if (!proxyPath.isEmpty() && proxyCache) {
+            proxyCache->releaseProxyFile(proxyPath);
+        }
+        result.error = buildError;
+        return result;
+    }
+
+    result.proxyPath = needsProxy ? proxyPath : QString();
+    result.ok = true;
+    return result;
+}
+
+} // namespace
+
 // ============================================================================
 // Constructor and Destructor
 // ============================================================================
@@ -28,6 +176,7 @@ MainWindow::MainWindow(QWidget *parent)
     , m_scene(new MarcSLM::Scene::BuildPlateScene(100.0, 200.0, this))
     , m_undoStack(new QUndoStack(this))
     , m_apiService(std::make_unique<MarcSLM::Infrastructure::MarcApiService>())
+    , m_previewProxyCache(std::make_unique<MarcSLM::Infrastructure::PreviewProxyCache>())
     , m_supportController(new MarcSLM::Infrastructure::SupportPreviewController(m_scene, m_apiService.get(), this))
 {
     setupUserInterface();
@@ -39,6 +188,23 @@ MainWindow::~MainWindow()
 {
     if (m_supportController) {
         m_supportController->cancelAndWait();
+    }
+    if (QThread *importThread = m_importThread.data()) {
+        QObject::disconnect(importThread, nullptr, this, nullptr);
+        m_importThread.clear();
+        if (m_apiService) {
+            m_apiService->cancelActiveOperation();
+        }
+        importThread->requestInterruption();
+        if (importThread->isRunning()) {
+            importThread->wait();
+        }
+        delete importThread;
+    }
+    if (m_interconvertDialog) {
+        // Join any in-flight conversion worker before m_apiService is released.
+        delete m_interconvertDialog;
+        m_interconvertDialog = nullptr;
     }
     if (QThread *thread = m_sliceThread.data()) {
         QObject::disconnect(thread, nullptr, this, nullptr);
@@ -53,6 +219,9 @@ MainWindow::~MainWindow()
         delete thread;
     }
     m_sliceStagingDir.reset();
+    if (m_previewProxyCache) {
+        m_previewProxyCache->clearAll();
+    }
     saveWorkspaceState();
 }
 
@@ -211,11 +380,18 @@ void MainWindow::connectSignalsAndSlots()
                 });
         connect(m_objectList, &MarcSLM::Presentation::SceneObjectListWidget::editPartParametersRequested,
                 this, &MainWindow::openPartParametersDialog);
+        connect(m_objectList, &MarcSLM::Presentation::SceneObjectListWidget::exportPartRequested,
+                this, [this](int partId, int targetMeshFormat) {
+                    openExportLoadedModelDialog(partId, static_cast<MarcMeshFormat>(targetMeshFormat));
+                });
     }
 
     if (m_transformInspector) {
         connect(m_transformInspector, &MarcSLM::Presentation::TransformInspectorWidget::editPartParametersRequested,
                 this, &MainWindow::openPartParametersDialog);
+        connect(m_transformInspector,
+                &MarcSLM::Presentation::TransformInspectorWidget::reimportPartOptionsRequested,
+                this, &MainWindow::reimportPartWithOptions);
     }
 
     // ---- 3. Industrial Top Ribbon 1-to-1 Command Connections ----
@@ -224,6 +400,22 @@ void MainWindow::connectSignalsAndSlots()
                 this, &MainWindow::onLoadSTLModelsRequested);
         connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::loadConfigJsonRequested,
                 this, &MainWindow::onLoadBuildConfigurationRequested);
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::convertMeshRequested,
+                this, &MainWindow::openMeshInterconversionDialog);
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::exportSelectedModelRequested,
+                this, [this](int targetMeshFormat) {
+                    if (!m_scene) {
+                        return;
+                    }
+                    const QList<MarcSLM::Scene::PartId> selected = m_scene->selectedPartIds();
+                    if (selected.size() != 1) {
+                        statusBar()->showMessage(
+                            tr("Select exactly one build-plate model to export."), 5000);
+                        return;
+                    }
+                    openExportLoadedModelDialog(selected.front(),
+                                                static_cast<MarcMeshFormat>(targetMeshFormat));
+                });
         connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::clearBuildPlateRequested,
                 this, [this]() {
                     if (!m_scene || !m_undoStack || m_scene->isEmpty()) return;
@@ -361,12 +553,12 @@ void MainWindow::connectSignalsAndSlots()
         connect(m_supportController, &MarcSLM::Infrastructure::SupportPreviewController::progressChanged,
                 this, [this](const QString& message, int percent) {
                     updateProgressDisplay(message, percent);
-                    if (m_ribbon) m_ribbon->updateJobBusyState(!m_sliceThread.isNull(), true);
+                    if (m_ribbon) m_ribbon->updateJobBusyState(isJobBusy(), true);
                 });
         connect(m_supportController, &MarcSLM::Infrastructure::SupportPreviewController::busyChanged,
                 this, [this](bool busy) {
-                    if (m_ribbon) m_ribbon->updateJobBusyState(!m_sliceThread.isNull(), busy);
-                    if (progressBar && !busy && m_sliceThread.isNull()) {
+                    if (m_ribbon) m_ribbon->updateJobBusyState(isJobBusy(), busy);
+                    if (progressBar && !busy && !isJobBusy()) {
                         progressBar->setVisible(false);
                     }
                 });
@@ -391,6 +583,12 @@ void MainWindow::connectSignalsAndSlots()
             if (m_sceneStatusLabel) m_sceneStatusLabel->setText(m_scene->validationSummaryText());
             updateSidebarStatistics();
         });
+        connect(m_scene, &MarcSLM::Scene::BuildPlateScene::proxyFileReleased, this,
+                [this](const QString& proxyPath) {
+                    if (m_previewProxyCache) {
+                        m_previewProxyCache->releaseProxyFile(proxyPath);
+                    }
+                });
     }
 
     // ---- 6. Global Window Keyboard Shortcuts ----
@@ -530,17 +728,30 @@ void MainWindow::updateSidebarStatistics()
     }
     if (m_dllAbiStatusLabel && m_apiService) {
         const auto caps = m_apiService->ensureLoaded();
+        const QString warnColor = dark ? QStringLiteral("#FBBF24") : QStringLiteral("#B45309");
         if (!caps.dllLoaded) {
             m_dllAbiStatusLabel->setText(tr("V2 DLL Required"));
             m_dllAbiStatusLabel->setToolTip(caps.loadError);
             m_dllAbiStatusLabel->setStyleSheet(QString("QLabel#statusPill { color: %1; }").arg(errColor));
+        } else if (!caps.hasV2_2Api) {
+            const unsigned int maj = (caps.abiVersion >> 16) & 0xFFFFu;
+            const unsigned int min = caps.abiVersion & 0xFFFFu;
+            m_dllAbiStatusLabel->setText(
+                tr("DLL ABI v%1.%2 (STL only)").arg(maj).arg(min));
+            m_dllAbiStatusLabel->setToolTip(
+                tr("Connected DLL: %1\nMulti-format ingestion & mesh interconversion require ABI v2.2+.")
+                    .arg(caps.dllPath));
+            m_dllAbiStatusLabel->setStyleSheet(QString("QLabel#statusPill { color: %1; }").arg(warnColor));
         } else {
             const unsigned int maj = (caps.abiVersion >> 16) & 0xFFFFu;
             const unsigned int min = caps.abiVersion & 0xFFFFu;
             m_dllAbiStatusLabel->setText(QString("DLL ABI v%1.%2").arg(maj).arg(min));
-            m_dllAbiStatusLabel->setToolTip(caps.dllPath);
+            m_dllAbiStatusLabel->setToolTip(
+                tr("Connected DLL: %1\nSTL / OBJ / AMF / 3MF / POV ingestion & interconversion enabled.")
+                    .arg(caps.dllPath));
             m_dllAbiStatusLabel->setStyleSheet(QString("QLabel#statusPill { color: %1; }").arg(okColor));
         }
+        applyAbiCapabilitiesToUi(caps);
     }
     if (m_ribbon && m_scene) {
         bool anySupports = false;
@@ -595,6 +806,10 @@ void MainWindow::onGenerateSupportsButtonClicked()
     if (!m_supportController || !m_sliceThread.isNull()) {
         return;
     }
+    if (m_importThread && m_importThread->isRunning()) {
+        statusBar()->showMessage(tr("Please wait for the current 3D model import to finish."), 5000);
+        return;
+    }
     if (!ensureActiveGlobalConfigOnDisk()) {
         return;
     }
@@ -604,6 +819,10 @@ void MainWindow::onGenerateSupportsButtonClicked()
 void MainWindow::onSliceButtonClicked()
 {
     if (m_sliceThread && m_sliceThread->isRunning()) {
+        return;
+    }
+    if (m_importThread && m_importThread->isRunning()) {
+        statusBar()->showMessage(tr("Please wait for the current 3D model import to finish before slicing."), 5000);
         return;
     }
 
@@ -691,7 +910,7 @@ void MainWindow::onSliceButtonClicked()
             m_sliceThread.clear();
         }
         if (m_ribbon) {
-            m_ribbon->updateJobBusyState(false, m_supportController && m_supportController->isBusy());
+            m_ribbon->updateJobBusyState(isJobBusy(), m_supportController && m_supportController->isBusy());
         }
         workerThread->deleteLater();
     });
@@ -802,22 +1021,31 @@ bool MainWindow::ensureActiveGlobalConfigOnDisk()
 void MainWindow::onLoadSTLModelsRequested()
 {
     const QString startDir = m_scene ? m_scene->activeModelDirectory() : QString();
+    bool multiFormatEnabled = false;
+    QString filter = QString::fromStdString(MarcSLM::Core::Io::defaultCombinedOpenFilter());
+    if (m_apiService) {
+        const auto caps = m_apiService->ensureLoaded();
+        multiFormatEnabled = caps.dllLoaded && caps.hasV2_2Api;
+        filter = m_apiService->meshFormatCatalog().openDialogFilter(multiFormatEnabled);
+    }
+
     const QStringList fileNames = QFileDialog::getOpenFileNames(
         this,
-        tr("Open STL Models"),
+        multiFormatEnabled ? tr("Open 3D Models (STL / OBJ / AMF / 3MF / POV)")
+                           : tr("Open STL Models"),
         startDir,
-        tr("STL Files (*.stl);;All Files (*)")
+        filter
     );
 
     if (fileNames.isEmpty()) {
-        appendLogMessage(QStringLiteral("-No STL models selected."));
+        appendLogMessage(QStringLiteral("-No 3D model files selected."));
         return;
     }
 
     for (const QString &fileName : fileNames) {
-        appendLogMessage(QStringLiteral("-Selected STL Model: ") + QFileInfo(fileName).fileName());
+        appendLogMessage(QStringLiteral("-Selected 3D Model: ") + QFileInfo(fileName).fileName());
     }
-    appendLogMessage(QStringLiteral("-Number of STL Models: ") + QString::number(fileNames.size()));
+    appendLogMessage(QStringLiteral("-Number of 3D Models: ") + QString::number(fileNames.size()));
     importModelFiles(fileNames);
 }
 
@@ -894,40 +1122,136 @@ void MainWindow::importModelFiles(const QStringList& paths)
     if (!m_scene || !m_undoStack || paths.isEmpty()) {
         return;
     }
+    if (m_importThread && m_importThread->isRunning()) {
+        statusBar()->showMessage(tr("A 3D model import is already in progress; please wait."), 5000);
+        return;
+    }
 
     const QString firstModelDir = QFileInfo(paths.front()).absolutePath();
     m_scene->setLastModelDirectory(firstModelDir);
 
-    m_undoStack->beginMacro(tr("Import Models"));
-    int imported = 0;
-    for (const QString& path : paths) {
-        MarcSLM::Scene::PartSnapshot snapshot;
-        QString error;
-        if (!m_scene->loadMeshFile(path, snapshot, error)) {
-            appendLogMessage(tr("Import failed: %1").arg(error));
-            continue;
-        }
-        m_undoStack->push(new MarcSLM::Presentation::AddPartsCommand(
-            m_scene, std::vector<MarcSLM::Scene::PartSnapshot>{std::move(snapshot)}));
-        ++imported;
+    const auto caps = m_apiService ? m_apiService->ensureLoaded()
+                                   : MarcSLM::Infrastructure::MarcApiCapabilities{};
+    const bool multiFormat = caps.dllLoaded && caps.hasV2_2Api;
+
+    if (m_ribbon) {
+        m_ribbon->updateJobBusyState(true, m_supportController && m_supportController->isBusy());
     }
-    m_undoStack->endMacro();
-    if (imported > 0) {
-        if (m_viewport) {
-            m_viewport->fitAll();
-        }
-        if (!m_hasLoadedConfig && !firstModelDir.isEmpty()) {
-            const QString siblingCfg = QDir(firstModelDir).filePath(QStringLiteral("marc_build_config.json"));
-            if (QFileInfo::exists(siblingCfg)) {
-                MarcSLM::Config::BuildConfig loaded;
-                QString err;
-                if (MarcSLM::Infrastructure::JsoncConfigReader::readFullBuildConfig(siblingCfg, loaded, err)) {
-                    applyAndActivateGlobalConfig(siblingCfg, loaded);
-                }
+    updateProgressDisplay(tr("Importing %1 3D model file(s)...").arg(paths.size()), -1);
+
+    MarcSLM::Infrastructure::MarcApiService* api = m_apiService.get();
+    MarcSLM::Infrastructure::PreviewProxyCache* cache = m_previewProxyCache.get();
+    QPointer<MainWindow> self(this);
+
+    QThread* thread = QThread::create([self, api, cache, paths, multiFormat, firstModelDir]() {
+        QThread* thisThread = QThread::currentThread();
+        std::vector<PreparedImport> results;
+        results.reserve(static_cast<std::size_t>(paths.size()));
+        const int total = paths.size();
+
+        for (int i = 0; i < total; ++i) {
+            if (thisThread->isInterruptionRequested()) {
+                break;
+            }
+            const QString path = paths.at(i);
+            if (self) {
+                const QString message = MainWindow::tr("Importing %1 (%2/%3)...")
+                                            .arg(QFileInfo(path).fileName())
+                                            .arg(i + 1)
+                                            .arg(total);
+                const int pct = (total > 0) ? (i * 100) / total : -1;
+                QMetaObject::invokeMethod(self.data(), [self, message, pct]() {
+                    if (self) {
+                        self->updateProgressDisplay(message, pct);
+                    }
+                }, Qt::QueuedConnection);
+            }
+
+            PreparedImport prepared = prepareImportSnapshot(
+                api, cache, path, multiFormat, MARC_POV_AXIS_PRESERVE_XYZ, 0.0);
+            const bool cancelRequested = prepared.usedDllConversion && api && api->isCancelRequested();
+            results.push_back(std::move(prepared));
+            if (cancelRequested) {
+                break;
             }
         }
-    }
-    updateSidebarStatistics();
+
+        if (!self) {
+            return;
+        }
+        QMetaObject::invokeMethod(self.data(), [self, results = std::move(results), firstModelDir]() {
+            if (!self || !self->m_scene || !self->m_undoStack) {
+                return;
+            }
+            int imported = 0;
+            const bool hasBatch = !results.empty();
+            if (hasBatch) {
+                self->m_undoStack->beginMacro(MainWindow::tr("Import Models"));
+            }
+            for (auto& result : results) {
+                for (const QString& line : result.logLines) {
+                    self->appendLogMessage(line);
+                }
+                if (!result.ok) {
+                    self->appendLogMessage(MainWindow::tr("Import failed for '%1': %2")
+                                               .arg(QFileInfo(result.sourcePath).fileName(), result.error));
+                    if (!result.proxyPath.isEmpty() && self->m_previewProxyCache) {
+                        self->m_previewProxyCache->releaseProxyFile(result.proxyPath);
+                    }
+                    continue;
+                }
+                MarcSLM::Scene::PartSnapshot snapshot = result.snapshot;
+                self->m_scene->assignNonOverlappingSpawn(snapshot);
+                self->m_undoStack->push(new MarcSLM::Presentation::AddPartsCommand(
+                    self->m_scene,
+                    std::vector<MarcSLM::Scene::PartSnapshot>{std::move(snapshot)}));
+                ++imported;
+                self->appendLogMessage(
+                    MainWindow::tr("-Imported '%1' [%2] (%3 triangles%4).")
+                        .arg(result.snapshot.name)
+                        .arg(QString::fromUtf8(formatShortName(result.snapshot.inputFormat)))
+                        .arg(result.snapshot.triangleCount)
+                        .arg(result.proxyPath.isEmpty() ? QString() : QStringLiteral(", preview proxy")));
+            }
+            if (hasBatch) {
+                self->m_undoStack->endMacro();
+            }
+            if (imported > 0) {
+                if (self->m_viewport) {
+                    self->m_viewport->fitAll();
+                }
+                if (!self->m_hasLoadedConfig && !firstModelDir.isEmpty()) {
+                    const QString siblingCfg =
+                        QDir(firstModelDir).filePath(QStringLiteral("marc_build_config.json"));
+                    if (QFileInfo::exists(siblingCfg)) {
+                        MarcSLM::Config::BuildConfig loaded;
+                        QString err;
+                        if (MarcSLM::Infrastructure::JsoncConfigReader::readFullBuildConfig(
+                                siblingCfg, loaded, err)) {
+                            self->applyAndActivateGlobalConfig(siblingCfg, loaded);
+                        }
+                    }
+                }
+            }
+            self->updateSidebarStatistics();
+        }, Qt::QueuedConnection);
+    });
+    m_importThread = thread;
+
+    connect(thread, &QThread::finished, this, [this, thread]() {
+        if (progressBar) {
+            progressBar->setVisible(false);
+        }
+        if (m_importThread == thread) {
+            m_importThread.clear();
+        }
+        if (m_ribbon) {
+            m_ribbon->updateJobBusyState(isJobBusy(), m_supportController && m_supportController->isBusy());
+        }
+        thread->deleteLater();
+    });
+
+    thread->start();
 }
 
 bool MainWindow::buildSliceJobRequest(MarcSLM::Infrastructure::MarcJobRequest& outRequest)
@@ -972,7 +1296,8 @@ bool MainWindow::buildSliceJobRequest(MarcSLM::Infrastructure::MarcJobRequest& o
             buildCfgQStr,
             stylesCfgQStr,
             m_sliceStagingDir->path(),
-            snapshotError);
+            snapshotError,
+            caps.hasSetModelsV3);
 
     if (models.empty()) {
         const QString message = snapshotError.isEmpty()
@@ -1031,4 +1356,300 @@ void MainWindow::appendLogMessage(const QString &message)
     if (textEdit) {
         textEdit->append(message);
     }
+}
+
+// ============================================================================
+// ABI v2.2 Multi-Format Capabilities, Interconversion & Part Re-Import
+// ============================================================================
+
+bool MainWindow::isJobBusy() const noexcept
+{
+    return (!m_sliceThread.isNull()) || (!m_importThread.isNull());
+}
+
+void MainWindow::applyAbiCapabilitiesToUi(const MarcSLM::Infrastructure::MarcApiCapabilities& caps)
+{
+    const bool multiFormat = caps.dllLoaded && caps.hasV2_2Api;
+
+    MarcSLM::Infrastructure::MeshFormatCatalog catalog;
+    if (m_apiService) {
+        catalog = m_apiService->meshFormatCatalog();
+    }
+    const QString openFilter = catalog.openDialogFilter(multiFormat);
+    const QStringList acceptedExtensions = catalog.acceptedExtensions(multiFormat);
+
+    if (m_objectList) {
+        m_objectList->setOpenDialogFilter(openFilter);
+        m_objectList->setExportLoadedEnabled(caps.dllLoaded && caps.hasExportLoadedModel);
+    }
+    if (m_viewport) {
+        m_viewport->setAcceptedExtensions(acceptedExtensions);
+    }
+    if (m_transformInspector) {
+        m_transformInspector->setV22FormatOptionsEnabled(multiFormat);
+    }
+    if (m_ribbon) {
+        QString reason;
+        if (!caps.dllLoaded) {
+            reason = caps.loadError;
+        } else if (!multiFormat) {
+            const unsigned int maj = (caps.abiVersion >> 16) & 0xFFFFu;
+            const unsigned int min = caps.abiVersion & 0xFFFFu;
+            reason = tr("Requires libmarcapi.dll ABI v2.2+ (connected DLL reports v%1.%2).")
+                         .arg(maj)
+                         .arg(min);
+        }
+        m_ribbon->updateV22InterconversionState(caps.dllLoaded && caps.hasConvertMeshFile,
+                                                caps.dllLoaded && caps.hasExportLoadedModel,
+                                                reason);
+    }
+}
+
+void MainWindow::openMeshInterconversionDialog()
+{
+    if (!m_apiService) {
+        return;
+    }
+    const auto caps = m_apiService->ensureLoaded();
+    if (!caps.dllLoaded || !caps.hasConvertMeshFile) {
+        QMessageBox::information(
+            this,
+            tr("ABI v2.2 Required"),
+            tr("Mesh interconversion requires libmarcapi.dll ABI v2.2+ (convert_mesh_file).\n\n%1")
+                .arg(caps.dllLoaded ? tr("The loaded DLL does not export convert_mesh_file().")
+                                    : caps.loadError));
+        return;
+    }
+
+    if (!m_interconvertDialog) {
+        m_interconvertDialog =
+            new MarcSLM::Presentation::MeshInterconversionDialog(m_apiService.get(), this);
+        connect(m_interconvertDialog,
+                &MarcSLM::Presentation::MeshInterconversionDialog::logMessage,
+                this, &MainWindow::appendLogMessage);
+    }
+    m_interconvertDialog->openFileToFile(m_scene ? m_scene->activeModelDirectory() : QString());
+}
+
+bool MainWindow::buildExportSeedRequest(int partId,
+                                        MarcSLM::Infrastructure::LoadedModelExportRequest& outRequest)
+{
+    if (!m_scene) {
+        return false;
+    }
+
+    QString globalConfigPath;
+    if (!buildConfigFilePath.empty() && std::filesystem::exists(buildConfigFilePath)) {
+        globalConfigPath = QDir::toNativeSeparators(
+            QString::fromStdWString(buildConfigFilePath.wstring()));
+    }
+
+    MarcSLM::Infrastructure::MarcJobModelSpec spec;
+    QString error;
+    if (!m_scene->createSingleModelJobSpec(partId, globalConfigPath, spec, error)) {
+        QMessageBox::warning(this, tr("Export Unavailable"), error);
+        return false;
+    }
+
+    outRequest = MarcSLM::Infrastructure::LoadedModelExportRequest{};
+    outRequest.model = spec;
+    outRequest.bedWidthMm = static_cast<float>(m_scene->plateRadius() * 2.0);
+    outRequest.bedDepthMm = static_cast<float>(m_scene->plateRadius() * 2.0);
+    outRequest.spacingMm = static_cast<float>(m_buildConfigSummary.duplicateDistanceMm);
+    outRequest.placementMode = m_placementMode;
+    outRequest.globalConfigJsonPath = globalConfigPath;
+    outRequest.dstFormat = MARC_MESH_FORMAT_STL;
+    outRequest.flags = MARC_CONV_FLAG_CREATE_PARENT_DIRS | MARC_CONV_FLAG_APPLY_WORLD_TRAFO;
+    if (const auto* part = m_scene->part(partId)) {
+        outRequest.povAxisMode = part->povAxisMode;
+        outRequest.unitScaleOverride = part->unitScaleOverride;
+    }
+    return true;
+}
+
+void MainWindow::openExportLoadedModelDialog(int partId, MarcMeshFormat targetFormat)
+{
+    if (!m_apiService || !m_scene) {
+        return;
+    }
+    const auto caps = m_apiService->ensureLoaded();
+    if (!caps.dllLoaded || !caps.hasExportLoadedModel) {
+        QMessageBox::information(
+            this,
+            tr("ABI v2.2 Required"),
+            tr("Exporting a build-plate model to STL / OBJ / AMF / 3MF / POV requires "
+               "libmarcapi.dll ABI v2.2+ (export_loaded_model).\n\n%1")
+                .arg(caps.dllLoaded ? tr("The loaded DLL does not export export_loaded_model().")
+                                    : caps.loadError));
+        return;
+    }
+
+    MarcSLM::Infrastructure::LoadedModelExportRequest seed;
+    if (!buildExportSeedRequest(partId, seed)) {
+        return;
+    }
+
+    if (!m_interconvertDialog) {
+        m_interconvertDialog =
+            new MarcSLM::Presentation::MeshInterconversionDialog(m_apiService.get(), this);
+        connect(m_interconvertDialog,
+                &MarcSLM::Presentation::MeshInterconversionDialog::logMessage,
+                this, &MainWindow::appendLogMessage);
+    }
+
+    if (targetFormat == MARC_MESH_FORMAT_AUTO) {
+        m_interconvertDialog->openExportLoadedModel(seed, MARC_MESH_FORMAT_STL);
+        return;
+    }
+
+    // Quick export: pick the destination with a format-filtered Save dialog, then auto-start.
+    const auto catalog = m_apiService->meshFormatCatalog();
+    QString filter;
+    if (const auto* info = catalog.findFormat(targetFormat)) {
+        filter = info->dialogFilter;
+    }
+    const QString ext = QString::fromUtf8(MarcSLM::Core::Io::formatPrimaryExtension(targetFormat));
+    if (filter.isEmpty()) {
+        filter = QStringLiteral("%1 (*%2)")
+                     .arg(QString::fromUtf8(MarcSLM::Core::Io::formatDisplayName(targetFormat)), ext);
+    }
+    filter += QStringLiteral(";;All Files (*)");
+
+    QString baseDir = m_scene->activeModelDirectory();
+    if (baseDir.isEmpty()) {
+        baseDir = QDir::currentPath();
+    }
+    const QString suggested =
+        QDir(baseDir).filePath(seed.model.partName + QStringLiteral("_export") + ext);
+
+    const QString outputPath = QFileDialog::getSaveFileName(
+        this,
+        tr("Export '%1' as %2")
+            .arg(seed.model.partName,
+                 QString::fromUtf8(MarcSLM::Core::Io::formatShortName(targetFormat))),
+        suggested,
+        filter);
+    if (outputPath.isEmpty()) {
+        return;
+    }
+    m_interconvertDialog->openExportLoadedModel(seed, targetFormat, outputPath, true);
+}
+
+void MainWindow::reimportPartWithOptions(int partId, int povAxisMode, double unitScaleOverride)
+{
+    if (!m_scene || !m_apiService) {
+        return;
+    }
+    if (m_importThread && m_importThread->isRunning()) {
+        statusBar()->showMessage(tr("Please wait for the current 3D model import to finish."), 5000);
+        return;
+    }
+    const auto caps = m_apiService->ensureLoaded();
+    if (!caps.dllLoaded || !caps.hasV2_2Api) {
+        QMessageBox::information(
+            this,
+            tr("ABI v2.2 Required"),
+            tr("Re-importing a part with custom unit scale or POV axis options requires "
+               "libmarcapi.dll ABI v2.2+."));
+        return;
+    }
+
+    const MarcSLM::Scene::ScenePart* part = m_scene->part(partId);
+    if (!part) {
+        return;
+    }
+
+    const QString sourcePath = part->sourceFilePath;
+    const QString partName = part->name;
+    const MarcPovAxisMode axis = static_cast<MarcPovAxisMode>(povAxisMode);
+    MarcMeshFormat format = part->inputFormat;
+    if (format == MARC_MESH_FORMAT_AUTO) {
+        format = inferFormatFromPath(sourcePath.toUtf8().toStdString());
+    }
+    if (format == MARC_MESH_FORMAT_AUTO) {
+        statusBar()->showMessage(
+            tr("Unable to determine the source mesh format for '%1'.").arg(partName), 6000);
+        return;
+    }
+
+    if (m_ribbon) {
+        m_ribbon->updateJobBusyState(true, m_supportController && m_supportController->isBusy());
+    }
+    updateProgressDisplay(
+        tr("Re-importing '%1' with updated unit/axis options...").arg(partName), -1);
+
+    MarcSLM::Infrastructure::MarcApiService* api = m_apiService.get();
+    MarcSLM::Infrastructure::PreviewProxyCache* cache = m_previewProxyCache.get();
+    QPointer<MainWindow> self(this);
+
+    QThread* thread = QThread::create([self, api, cache, partId, partName, sourcePath,
+                                       format, axis, unitScaleOverride]() {
+        PreparedImport prepared =
+            prepareImportSnapshot(api, cache, sourcePath, true, axis, unitScaleOverride);
+        if (!self) {
+            return;
+        }
+        QMetaObject::invokeMethod(self.data(), [self, prepared, partId, partName,
+                                                format, axis, unitScaleOverride]() {
+            if (!self || !self->m_scene) {
+                return;
+            }
+            for (const QString& line : prepared.logLines) {
+                self->appendLogMessage(line);
+            }
+            if (!prepared.ok) {
+                self->appendLogMessage(
+                    MainWindow::tr("-Re-import failed for '%1': %2").arg(partName, prepared.error));
+                if (!prepared.proxyPath.isEmpty() && self->m_previewProxyCache) {
+                    self->m_previewProxyCache->releaseProxyFile(prepared.proxyPath);
+                }
+                self->updateSidebarStatistics();
+                return;
+            }
+
+            const QString newProxyPath = prepared.snapshot.previewProxyStlPath;
+            const bool applied = self->m_scene->updatePartImportOptionsAndMesh(
+                partId,
+                format,
+                axis,
+                unitScaleOverride,
+                prepared.snapshot.mesh,
+                prepared.snapshot.rawBounds,
+                prepared.snapshot.triangleCount,
+                prepared.snapshot.volumeMm3,
+                newProxyPath);
+            if (!applied) {
+                if (!newProxyPath.isEmpty() && self->m_previewProxyCache) {
+                    self->m_previewProxyCache->releaseProxyFile(newProxyPath);
+                }
+                self->appendLogMessage(
+                    MainWindow::tr("-Part #%1 no longer exists; re-import discarded.").arg(partId));
+            } else {
+                self->appendLogMessage(
+                    MainWindow::tr("-Re-imported '%1': format=%2, unit scale=%3, POV axis=%4; "
+                                   "existing supports marked stale.")
+                        .arg(partName,
+                             QString::fromUtf8(formatShortName(format)))
+                        .arg(unitScaleOverride, 0, 'g', 6)
+                        .arg(QString::fromUtf8(MarcSLM::Core::Io::povAxisModeLabel(axis))));
+            }
+            self->updateSidebarStatistics();
+        }, Qt::QueuedConnection);
+    });
+    m_importThread = thread;
+
+    connect(thread, &QThread::finished, this, [this, thread]() {
+        if (progressBar) {
+            progressBar->setVisible(false);
+        }
+        if (m_importThread == thread) {
+            m_importThread.clear();
+        }
+        if (m_ribbon) {
+            m_ribbon->updateJobBusyState(isJobBusy(), m_supportController && m_supportController->isBusy());
+        }
+        thread->deleteLater();
+    });
+
+    thread->start();
 }

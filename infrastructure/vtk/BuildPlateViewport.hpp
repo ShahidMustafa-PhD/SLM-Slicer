@@ -52,6 +52,7 @@ public:
     void fitAll();
     void focusPart(Scene::PartId id);
     void importFiles(const QStringList& paths);
+    void setAcceptedExtensions(const QStringList& extensions);
     void setHudBannerText(const QString& text);
 
     // 3D Support Structure visualization controls
@@ -114,6 +115,7 @@ private:
     void removeSupportActor(Scene::PartId id);
     void requestRender();
     void setCursorHint(bool overGizmo, bool dragging, bool layFlatMode);
+    bool isAcceptedDropFile(const QString& localPath) const;
 
     Scene::BuildPlateScene* m_scene = nullptr;
     QUndoStack* m_undoStack = nullptr;
@@ -132,6 +134,7 @@ private:
     bool m_darkTheme = true;
     SupportDisplayStyle m_supportStyle = SupportDisplayStyle::Translucent;
     double m_supportOpacity = 0.72;
+    QStringList m_acceptedExtensions{QStringLiteral("stl")};
 };
 
 } // namespace Infrastructure

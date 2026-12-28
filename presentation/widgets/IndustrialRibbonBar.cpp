@@ -9,6 +9,7 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
+#include <QMenu>
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QSize>
@@ -122,8 +123,8 @@ void IndustrialRibbonBar::buildUi() {
         return b;
     };
 
-    auto* qatAddBtn = makeQatBtn(tr("Add STL"), QStringLiteral(":/ribbon/icons/add_stl.svg"),
-                                 tr("Import STL models onto build plate (Ctrl+O)"));
+    auto* qatAddBtn = makeQatBtn(tr("Add Model"), QStringLiteral(":/ribbon/icons/add_stl.svg"),
+                                 tr("Import 3D models (STL, OBJ, AMF, 3MF, POV) onto build plate (Ctrl+O)"));
     connect(qatAddBtn, &QToolButton::clicked, this, &IndustrialRibbonBar::addModelsRequested);
     qatLayout->addWidget(qatAddBtn, 0, Qt::AlignVCenter);
 
@@ -217,8 +218,8 @@ QWidget* IndustrialRibbonBar::buildFileTab() {
     // Group 1: Models & Build Plate
     QLayout* modelsLay = nullptr;
     auto* modelsCard = createGroupCard(tr("Models & Plate"), page, modelsLay);
-    auto* btnAdd = createLargeButton(tr("Add STL"), QStringLiteral(":/ribbon/icons/add_stl.svg"),
-                                     tr("Import one or more 3D STL models onto the build plate (Ctrl+O)"), modelsCard);
+    auto* btnAdd = createLargeButton(tr("Add Model"), QStringLiteral(":/ribbon/icons/add_stl.svg"),
+                                     tr("Import one or more 3D models (STL, OBJ, AMF, 3MF, POV) onto the build plate (Ctrl+O)"), modelsCard);
     connect(btnAdd, &QToolButton::clicked, this, &IndustrialRibbonBar::addModelsRequested);
     modelsLay->addWidget(btnAdd);
 
@@ -228,6 +229,48 @@ QWidget* IndustrialRibbonBar::buildFileTab() {
     modelsLay->addWidget(btnClearPlate);
     m_requireNonEmptyPlate.push_back(btnClearPlate);
     row->addWidget(modelsCard);
+
+    // Group 2: Mesh Interconversion & Export (ABI v2.2)
+    QLayout* convLay = nullptr;
+    auto* convCard = createGroupCard(tr("Mesh Interconversion"), page, convLay);
+    m_btnConvertMesh = createLargeButton(
+        tr("Convert\nMesh..."),
+        QStringLiteral(":/ribbon/icons/convert_mesh.svg"),
+        tr("Convert any disk 3D mesh file across STL, OBJ, AMF, 3MF, and POV-Ray formats"),
+        convCard);
+    connect(m_btnConvertMesh, &QToolButton::clicked, this, &IndustrialRibbonBar::convertMeshRequested);
+    convLay->addWidget(m_btnConvertMesh);
+
+    m_btnExportSelected = createLargeButton(
+        tr("Export\nSelected"),
+        QStringLiteral(":/ribbon/icons/export_mesh.svg"),
+        tr("Export the selected build-plate model to STL, OBJ, AMF, 3MF, or POV-Ray (with optional baked plate transform)"),
+        convCard);
+    m_btnExportSelected->setPopupMode(QToolButton::MenuButtonPopup);
+    connect(m_btnExportSelected, &QToolButton::clicked, this, [this]() {
+        emit exportSelectedModelRequested(static_cast<int>(MARC_MESH_FORMAT_AUTO));
+    });
+
+    auto* exportMenu = new QMenu(m_btnExportSelected);
+    QAction* actExportDlg = exportMenu->addAction(tr("Configure && Export Selected Model..."));
+    connect(actExportDlg, &QAction::triggered, this, [this]() {
+        emit exportSelectedModelRequested(static_cast<int>(MARC_MESH_FORMAT_AUTO));
+    });
+    exportMenu->addSeparator();
+    auto addQuickExport = [this, exportMenu](const QString& label, MarcMeshFormat fmt) {
+        QAction* act = exportMenu->addAction(label);
+        connect(act, &QAction::triggered, this, [this, fmt]() {
+            emit exportSelectedModelRequested(static_cast<int>(fmt));
+        });
+    };
+    addQuickExport(tr("Export as STL (.stl)..."), MARC_MESH_FORMAT_STL);
+    addQuickExport(tr("Export as OBJ (.obj)..."), MARC_MESH_FORMAT_OBJ);
+    addQuickExport(tr("Export as AMF (.amf)..."), MARC_MESH_FORMAT_AMF);
+    addQuickExport(tr("Export as 3MF (.3mf)..."), MARC_MESH_FORMAT_3MF);
+    addQuickExport(tr("Export as POV (.pov)..."), MARC_MESH_FORMAT_POV);
+    m_btnExportSelected->setMenu(exportMenu);
+    convLay->addWidget(m_btnExportSelected);
+    row->addWidget(convCard);
 
     // Group 2: Unified Configuration
     QLayout* cfgLay = nullptr;
@@ -351,8 +394,8 @@ QWidget* IndustrialRibbonBar::buildPrepareTab() {
     // Group 1: Import
     QLayout* impLay = nullptr;
     auto* impCard = createGroupCard(tr("Import"), page, impLay);
-    auto* btnAdd = createLargeButton(tr("Add STL"), QStringLiteral(":/ribbon/icons/add_stl.svg"),
-                                     tr("Import STL models onto the build plate (Ctrl+O)"), impCard);
+    auto* btnAdd = createLargeButton(tr("Add Model"), QStringLiteral(":/ribbon/icons/add_stl.svg"),
+                                     tr("Import 3D models (STL, OBJ, AMF, 3MF, POV) onto the build plate (Ctrl+O)"), impCard);
     connect(btnAdd, &QToolButton::clicked, this, &IndustrialRibbonBar::addModelsRequested);
     impLay->addWidget(btnAdd);
     row->addWidget(impCard);
@@ -760,6 +803,7 @@ void IndustrialRibbonBar::bindDockViewActions(QAction* modelsDockAction,
 }
 
 void IndustrialRibbonBar::updateSceneContext(int totalPartCount, int selectedPartCount, bool anySupportsExist) {
+    m_cachedSelectedCount = selectedPartCount;
     const bool hasParts = (totalPartCount > 0);
     const bool hasSel   = (selectedPartCount > 0);
     const bool oneSel   = (selectedPartCount == 1);
@@ -776,14 +820,46 @@ void IndustrialRibbonBar::updateSceneContext(int totalPartCount, int selectedPar
     if (m_btnClearSupports) {
         m_btnClearSupports->setEnabled(anySupportsExist);
     }
+    refreshInterconversionEnablement();
 }
 
 void IndustrialRibbonBar::updateJobBusyState(bool slicingBusy, bool supportPreviewBusy) {
     const bool anyBusy = slicingBusy || supportPreviewBusy;
+    m_cachedAnyJobBusy = anyBusy;
     if (m_btnHeroSlice) m_btnHeroSlice->setEnabled(!slicingBusy);
     if (m_qatSliceBtn)  m_qatSliceBtn->setEnabled(!slicingBusy);
     if (m_btnGenerateSupports) m_btnGenerateSupports->setEnabled(!anyBusy);
     if (m_btnCancelJob) m_btnCancelJob->setEnabled(anyBusy);
+    refreshInterconversionEnablement();
+}
+
+void IndustrialRibbonBar::updateV22InterconversionState(bool canConvertFile,
+                                                        bool canExportLoaded,
+                                                        const QString& unavailableReason) {
+    m_v22CanConvert = canConvertFile;
+    m_v22CanExport = canExportLoaded;
+    m_v22UnavailableReason = unavailableReason;
+    refreshInterconversionEnablement();
+}
+
+void IndustrialRibbonBar::refreshInterconversionEnablement() {
+    const QString fallbackTip = m_v22UnavailableReason.isEmpty()
+                                    ? tr("Requires libmarcapi.dll ABI v2.2+")
+                                    : m_v22UnavailableReason;
+    if (m_btnConvertMesh) {
+        m_btnConvertMesh->setEnabled(m_v22CanConvert && !m_cachedAnyJobBusy);
+        m_btnConvertMesh->setToolTip(
+            m_v22CanConvert
+                ? tr("Convert any disk 3D mesh file across STL, OBJ, AMF, 3MF, and POV-Ray formats")
+                : fallbackTip);
+    }
+    if (m_btnExportSelected) {
+        m_btnExportSelected->setEnabled(m_v22CanExport && (m_cachedSelectedCount == 1) && !m_cachedAnyJobBusy);
+        m_btnExportSelected->setToolTip(
+            m_v22CanExport
+                ? tr("Export the selected build-plate model to STL, OBJ, AMF, 3MF, or POV-Ray (select 1 part)")
+                : fallbackTip);
+    }
 }
 
 void IndustrialRibbonBar::setActiveGizmoMode(Infrastructure::GizmoMode mode) {

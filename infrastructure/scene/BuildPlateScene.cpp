@@ -92,28 +92,28 @@ int BuildPlateScene::visiblePartCount() const noexcept {
     return count;
 }
 
-bool BuildPlateScene::loadMeshFile(const QString& filePath, PartSnapshot& outSnapshot, QString& outError) const {
-    const QFileInfo info(filePath);
-    if (!info.exists() || !info.isFile()) {
-        outError = QString("File does not exist: %1").arg(filePath);
+bool BuildPlateScene::buildSnapshotFromStlFile(const QString& canonicalSourcePath,
+                                               const QString& stlPathToRead,
+                                               MarcMeshFormat inputFormat,
+                                               MarcPovAxisMode povAxisMode,
+                                               double unitScaleOverride,
+                                               const QString& previewProxyPath,
+                                               PartSnapshot& outSnapshot,
+                                               QString& outError) {
+    const QFileInfo srcInfo(canonicalSourcePath);
+    const QFileInfo readInfo(stlPathToRead);
+    if (!readInfo.exists() || !readInfo.isFile() || readInfo.size() == 0) {
+        outError = QString("File does not exist or is empty: %1").arg(stlPathToRead);
         return false;
     }
 
-    const QString ext = info.suffix().toLower();
-    vtkSmartPointer<vtkPolyData> rawOutput;
-
-    if (ext == "stl") {
-        auto reader = vtkSmartPointer<vtkSTLReader>::New();
-        reader->SetFileName(filePath.toUtf8().constData());
-        reader->Update();
-        rawOutput = reader->GetOutput();
-    } else {
-        outError = QString("Unsupported 3D mesh format '.%1' (supported: .stl).").arg(ext);
-        return false;
-    }
+    auto reader = vtkSmartPointer<vtkSTLReader>::New();
+    reader->SetFileName(readInfo.absoluteFilePath().toUtf8().constData());
+    reader->Update();
+    vtkPolyData* rawOutput = reader->GetOutput();
 
     if (!rawOutput || rawOutput->GetNumberOfPoints() == 0 || rawOutput->GetNumberOfCells() == 0) {
-        outError = QString("Mesh file contains 0 triangles or could not be parsed: %1").arg(info.fileName());
+        outError = QString("Mesh file contains 0 triangles or could not be parsed: %1").arg(srcInfo.fileName());
         return false;
     }
 
@@ -125,34 +125,77 @@ bool BuildPlateScene::loadMeshFile(const QString& filePath, PartSnapshot& outSna
     cleanMesh->DeepCopy(triFilter->GetOutput());
 
     if (cleanMesh->GetNumberOfPolys() == 0) {
-        outError = QString("Mesh contains no valid triangular facets: %1").arg(info.fileName());
+        outError = QString("Mesh contains no valid triangular facets: %1").arg(srcInfo.fileName());
         return false;
     }
 
     double b[6] = {0, 0, 0, 0, 0, 0};
     cleanMesh->GetBounds(b);
 
-    double volMm3 = 0.0;
     auto massProps = vtkSmartPointer<vtkMassProperties>::New();
     massProps->SetInputData(cleanMesh);
     massProps->Update();
-    volMm3 = std::abs(massProps->GetVolume());
+    const double volMm3 = std::abs(massProps->GetVolume());
+
+    QString displayStem = srcInfo.completeBaseName();
+    if (displayStem.endsWith(QStringLiteral(".amf"), Qt::CaseInsensitive)) {
+        displayStem.chop(4);
+    }
 
     outSnapshot = PartSnapshot{};
-    outSnapshot.name = info.completeBaseName();
-    outSnapshot.sourceFilePath = info.absoluteFilePath();
-    m_lastModelDirectory = info.absolutePath();
+    outSnapshot.name = displayStem.isEmpty() ? QStringLiteral("Model") : displayStem;
+    outSnapshot.sourceFilePath = srcInfo.exists() ? srcInfo.absoluteFilePath() : canonicalSourcePath;
+    outSnapshot.previewProxyStlPath = previewProxyPath;
+    outSnapshot.inputFormat = inputFormat;
+    outSnapshot.povAxisMode = povAxisMode;
+    outSnapshot.unitScaleOverride = unitScaleOverride;
     outSnapshot.mesh = cleanMesh;
     outSnapshot.rawBounds = Aabb3{b[0], b[1], b[2], b[3], b[4], b[5]};
     outSnapshot.triangleCount = static_cast<std::uint64_t>(cleanMesh->GetNumberOfPolys());
     outSnapshot.volumeMm3 = volMm3;
     outSnapshot.visible = true;
-
-    // Auto-place cleanly on Z = 0 without overlapping existing parts
     outSnapshot.transform = PartTransform{};
     outSnapshot.transform.zLift = 0.0;
-    outSnapshot.transform.translation = computeNonOverlappingSpawnTranslation(outSnapshot.rawBounds, 0.0);
+    return true;
+}
 
+void BuildPlateScene::assignNonOverlappingSpawn(PartSnapshot& snapshot) {
+    const QFileInfo info(snapshot.sourceFilePath);
+    if (info.dir().exists()) {
+        m_lastModelDirectory = info.absolutePath();
+    }
+    snapshot.transform.zLift = 0.0;
+    snapshot.transform.translation = computeNonOverlappingSpawnTranslation(snapshot.rawBounds, 0.0);
+}
+
+bool BuildPlateScene::loadMeshFile(const QString& filePath, PartSnapshot& outSnapshot, QString& outError) const {
+    const QFileInfo info(filePath);
+    if (!info.exists() || !info.isFile()) {
+        outError = QString("File does not exist: %1").arg(filePath);
+        return false;
+    }
+
+    const QString ext = info.suffix().toLower();
+    if (ext != QStringLiteral("stl")) {
+        outError = QString("Direct synchronous loader supports '.stl' only (got '.%1'); use ABI v2.2 multi-format importer.")
+                       .arg(ext);
+        return false;
+    }
+
+    if (!buildSnapshotFromStlFile(info.absoluteFilePath(),
+                                  info.absoluteFilePath(),
+                                  MARC_MESH_FORMAT_STL,
+                                  MARC_POV_AXIS_PRESERVE_XYZ,
+                                  0.0,
+                                  QString(),
+                                  outSnapshot,
+                                  outError)) {
+        return false;
+    }
+
+    m_lastModelDirectory = info.absolutePath();
+    outSnapshot.transform.zLift = 0.0;
+    outSnapshot.transform.translation = computeNonOverlappingSpawnTranslation(outSnapshot.rawBounds, 0.0);
     return true;
 }
 
@@ -197,6 +240,10 @@ PartId BuildPlateScene::insertPartFromSnapshot(const PartSnapshot& snapshot, boo
     partPtr->id = id;
     partPtr->name = snapshot.name;
     partPtr->sourceFilePath = snapshot.sourceFilePath;
+    partPtr->previewProxyStlPath = snapshot.previewProxyStlPath;
+    partPtr->inputFormat = snapshot.inputFormat;
+    partPtr->povAxisMode = snapshot.povAxisMode;
+    partPtr->unitScaleOverride = snapshot.unitScaleOverride;
     partPtr->mesh = snapshot.mesh;
     partPtr->rawBounds = snapshot.rawBounds;
     partPtr->triangleCount = snapshot.triangleCount;
@@ -228,14 +275,30 @@ PartId BuildPlateScene::insertPartFromSnapshot(const PartSnapshot& snapshot, boo
     return id;
 }
 
+void BuildPlateScene::releaseProxyIfUnreferenced(const QString& proxyPath, PartId ignoringPartId) {
+    if (proxyPath.isEmpty()) {
+        return;
+    }
+    for (const auto& kv : m_parts) {
+        if (kv.first != ignoringPartId && kv.second && kv.second->previewProxyStlPath == proxyPath) {
+            return;
+        }
+    }
+    emit proxyFileReleased(proxyPath);
+}
+
 bool BuildPlateScene::removePart(PartId id) {
     auto it = m_parts.find(id);
     if (it == m_parts.end()) {
         return false;
     }
 
-    if (it->second && !it->second->attachedConfigFilePath.isEmpty()) {
-        QFile::remove(it->second->attachedConfigFilePath);
+    QString proxyToRelease;
+    if (it->second) {
+        proxyToRelease = it->second->previewProxyStlPath;
+        if (!it->second->attachedConfigFilePath.isEmpty()) {
+            QFile::remove(it->second->attachedConfigFilePath);
+        }
     }
 
     const bool wasSelected = m_selectedIds.remove(id);
@@ -243,6 +306,8 @@ bool BuildPlateScene::removePart(PartId id) {
 
     m_partOrder.erase(std::remove(m_partOrder.begin(), m_partOrder.end(), id), m_partOrder.end());
     m_parts.erase(it);
+
+    releaseProxyIfUnreferenced(proxyToRelease);
 
     if (wasSelected) {
         emit selectionChanged(m_selectedOrder);
@@ -256,9 +321,16 @@ void BuildPlateScene::clearAllParts() {
     if (m_parts.empty()) {
         return;
     }
+    QStringList proxiesToRelease;
     for (const auto& kv : m_parts) {
-        if (kv.second && !kv.second->attachedConfigFilePath.isEmpty()) {
-            QFile::remove(kv.second->attachedConfigFilePath);
+        if (kv.second) {
+            if (!kv.second->attachedConfigFilePath.isEmpty()) {
+                QFile::remove(kv.second->attachedConfigFilePath);
+            }
+            if (!kv.second->previewProxyStlPath.isEmpty() &&
+                !proxiesToRelease.contains(kv.second->previewProxyStlPath)) {
+                proxiesToRelease.push_back(kv.second->previewProxyStlPath);
+            }
         }
     }
     m_selectedIds.clear();
@@ -267,9 +339,69 @@ void BuildPlateScene::clearAllParts() {
     m_parts.clear();
     m_warningPartCount = 0;
 
+    for (const QString& proxy : proxiesToRelease) {
+        emit proxyFileReleased(proxy);
+    }
+
     emit selectionChanged(m_selectedOrder);
     emit validationChanged();
     emit sceneCleared();
+}
+
+bool BuildPlateScene::updatePartImportOptionsAndMesh(PartId id,
+                                                     MarcMeshFormat inputFormat,
+                                                     MarcPovAxisMode povAxisMode,
+                                                     double unitScaleOverride,
+                                                     vtkSmartPointer<vtkPolyData> newMesh,
+                                                     const Aabb3& newRawBounds,
+                                                     std::uint64_t triangleCount,
+                                                     double volumeMm3,
+                                                     const QString& newPreviewProxyPath) {
+    auto it = m_parts.find(id);
+    if (it == m_parts.end() || !it->second || !newMesh) {
+        return false;
+    }
+
+    ScenePart* p = it->second.get();
+    const Vec3 prevWorldCenter = p->worldBounds.center();
+    const double prevZLift = std::max(0.0, p->transform.zLift);
+    const QString oldProxy = p->previewProxyStlPath;
+
+    p->inputFormat = inputFormat;
+    p->povAxisMode = povAxisMode;
+    p->unitScaleOverride = unitScaleOverride;
+    p->mesh = std::move(newMesh);
+    p->rawBounds = newRawBounds;
+    p->triangleCount = triangleCount;
+    p->volumeMm3 = volumeMm3;
+    p->previewProxyStlPath = newPreviewProxyPath;
+
+    if (!oldProxy.isEmpty() && oldProxy != newPreviewProxyPath) {
+        releaseProxyIfUnreferenced(oldProxy, id);
+    }
+
+    // Re-anchor around the previous build-plate XY center and Z lift >= 0
+    p->transform = computeWorldPositionTransform(id, p->transform, prevWorldCenter[0], prevWorldCenter[1], prevZLift);
+    const Mat4 M = TransformMath::toWorldMatrix(p->transform, p->rawBounds.center());
+    p->worldBounds = computeExactWorldBounds(p->mesh, p->rawBounds, M);
+    p->transform.zLift = std::max(0.0, p->worldBounds.minZ);
+    ++p->transformEpoch;
+
+    bool supportInvalidated = false;
+    if (p->support.mesh != nullptr && p->support.state != PartSupportState::Stale) {
+        p->support.state = PartSupportState::Stale;
+        supportInvalidated = true;
+    } else if (p->support.mesh == nullptr && p->support.state == PartSupportState::Generating) {
+        p->support.state = PartSupportState::None;
+        supportInvalidated = true;
+    }
+
+    recomputeValidation();
+    emit partTransformChanged(id);
+    if (supportInvalidated) {
+        emit partSupportChanged(id);
+    }
+    return true;
 }
 
 const ScenePart* BuildPlateScene::part(PartId id) const {
@@ -297,6 +429,10 @@ PartSnapshot BuildPlateScene::snapshotPart(PartId id) const {
     snap.id = p->id;
     snap.name = p->name;
     snap.sourceFilePath = p->sourceFilePath;
+    snap.previewProxyStlPath = p->previewProxyStlPath;
+    snap.inputFormat = p->inputFormat;
+    snap.povAxisMode = p->povAxisMode;
+    snap.unitScaleOverride = p->unitScaleOverride;
     snap.mesh = p->mesh;
     snap.rawBounds = p->rawBounds;
     snap.triangleCount = p->triangleCount;
@@ -972,21 +1108,23 @@ std::vector<Infrastructure::MarcJobModelSpec> BuildPlateScene::createMarcJobSnap
     const QString& buildConfigPath,
     const QString& stylesConfigPath,
     const QString& stagingDir,
-    QString& outError) const {
+    QString& outError,
+    bool useV3UnboundedPaths) const {
     std::vector<Infrastructure::MarcJobModelSpec> snapshot;
 
     constexpr std::size_t maxPathLen = MARC_MAX_PATH_LEN - 1u;
     const QString effectiveBuildCfg = QDir::toNativeSeparators(buildConfigPath);
     const QString effectiveStylesCfg = QDir::toNativeSeparators(stylesConfigPath);
 
-    if (static_cast<std::size_t>(effectiveBuildCfg.toUtf8().size()) > maxPathLen ||
-        static_cast<std::size_t>(effectiveStylesCfg.toUtf8().size()) > maxPathLen) {
-        outError = QString("Config JSON path exceeds %1-byte V2 DLL buffer limit.").arg(maxPathLen);
+    if (!useV3UnboundedPaths &&
+        (static_cast<std::size_t>(effectiveBuildCfg.toUtf8().size()) > maxPathLen ||
+         static_cast<std::size_t>(effectiveStylesCfg.toUtf8().size()) > maxPathLen)) {
+        outError = QString("Config JSON path exceeds %1-byte V2.0 DLL buffer limit.").arg(maxPathLen);
         return {};
     }
 
     // Count stem occurrences across visible parts so duplicated models ALWAYS get unique
-    // staged filenames (p<id>.stl) and never collide on exported support STL filenames.
+    // staged filenames and never collide on exported support STL filenames.
     std::unordered_map<std::string, int> stemCounts;
     for (PartId id : m_partOrder) {
         const ScenePart* p = part(id);
@@ -1003,39 +1141,94 @@ std::vector<Infrastructure::MarcJobModelSpec> BuildPlateScene::createMarcJobSnap
         }
 
         const QFileInfo srcInfo(p->sourceFilePath);
-        QString effectiveStl = QDir::toNativeSeparators(p->sourceFilePath);
+        QString effectiveModelPath = QDir::toNativeSeparators(p->sourceFilePath);
+        MarcMeshFormat effectiveFormat = p->inputFormat;
+        MarcPovAxisMode effectivePovAxis = p->povAxisMode;
+        double effectiveUnitScale = p->unitScaleOverride;
+
         const QString ext = srcInfo.suffix().toLower();
         const std::string stemLower = srcInfo.completeBaseName().toLower().toStdString();
         const bool duplicateStem = (stemCounts[stemLower] > 1);
-        const bool pathTooLong = (static_cast<std::size_t>(effectiveStl.toUtf8().size()) > maxPathLen);
-        const bool needsStaging = duplicateStem || (ext != "stl") || pathTooLong;
+        const bool srcExists = srcInfo.exists() && srcInfo.isFile();
 
         const ExplicitPlacementParams explicitParams =
             TransformMath::toExplicitPlacementParams(p->transform, p->worldBounds);
 
-        if (needsStaging) {
-            QDir dir(stagingDir);
-            if (!dir.exists() && !dir.mkpath(".")) {
-                outError = QString("Failed to create temporary STL staging folder: %1").arg(stagingDir);
-                return {};
+        if (useV3UnboundedPaths) {
+            // Under ABI v2.2 set_models_v3: pass canonical source path directly unless duplicate stems
+            // require a collision-free copy `p<id>.<orig_ext>` (or if original disk file disappeared).
+            if (!srcExists) {
+                QDir dir(stagingDir);
+                if (!dir.exists() && !dir.mkpath(".")) {
+                    outError = QString("Failed to create temporary staging folder: %1").arg(stagingDir);
+                    return {};
+                }
+                const QString stagedStl = QDir::toNativeSeparators(dir.filePath(QString("p%1.stl").arg(p->id)));
+                auto writer = vtkSmartPointer<vtkSTLWriter>::New();
+                writer->SetFileName(stagedStl.toUtf8().constData());
+                writer->SetFileTypeToBinary();
+                writer->SetInputData(p->mesh);
+                if (writer->Write() != 1) {
+                    outError = QString("Failed to write temporary staged mesh for '%1'.").arg(p->name);
+                    return {};
+                }
+                effectiveModelPath = stagedStl;
+                effectiveFormat = MARC_MESH_FORMAT_STL;
+                effectiveUnitScale = 0.0; // p->mesh is already scaled to mm
+            } else if (duplicateStem) {
+                QDir dir(stagingDir);
+                if (!dir.exists() && !dir.mkpath(".")) {
+                    outError = QString("Failed to create temporary staging folder: %1").arg(stagingDir);
+                    return {};
+                }
+                QString suffixWithDot = QStringLiteral(".") + ext;
+                if (p->sourceFilePath.endsWith(QStringLiteral(".amf.xml"), Qt::CaseInsensitive)) {
+                    suffixWithDot = QStringLiteral(".amf.xml");
+                } else if (ext.isEmpty()) {
+                    suffixWithDot = QString::fromUtf8(Core::Io::formatPrimaryExtension(p->inputFormat));
+                }
+                const QString stagedNative = QDir::toNativeSeparators(
+                    dir.filePath(QString("p%1%2").arg(p->id).arg(suffixWithDot)));
+                if (QFile::exists(stagedNative)) {
+                    QFile::remove(stagedNative);
+                }
+                if (!QFile::copy(srcInfo.absoluteFilePath(), stagedNative)) {
+                    outError = QString("Failed to stage duplicate-stem model copy for '%1'.").arg(p->name);
+                    return {};
+                }
+                effectiveModelPath = stagedNative;
             }
-            const QString stagedFile = QDir::toNativeSeparators(dir.filePath(QString("p%1.stl").arg(p->id)));
-            if (static_cast<std::size_t>(stagedFile.toUtf8().size()) > maxPathLen) {
-                outError = QString("Staged STL path exceeds %1-byte V2 DLL buffer limit: %2")
-                               .arg(maxPathLen)
-                               .arg(stagedFile);
-                return {};
-            }
+        } else {
+            // ABI v2.0-v2.1 fallback: 511-byte path cap and binary STL staging
+            const bool pathTooLong = (static_cast<std::size_t>(effectiveModelPath.toUtf8().size()) > maxPathLen);
+            const bool needsStaging = !srcExists || duplicateStem || (ext != QStringLiteral("stl")) ||
+                                      pathTooLong || (p->unitScaleOverride > 0.0);
+            if (needsStaging) {
+                QDir dir(stagingDir);
+                if (!dir.exists() && !dir.mkpath(".")) {
+                    outError = QString("Failed to create temporary STL staging folder: %1").arg(stagingDir);
+                    return {};
+                }
+                const QString stagedFile = QDir::toNativeSeparators(dir.filePath(QString("p%1.stl").arg(p->id)));
+                if (static_cast<std::size_t>(stagedFile.toUtf8().size()) > maxPathLen) {
+                    outError = QString("Staged STL path exceeds %1-byte V2.0 DLL buffer limit: %2")
+                                   .arg(maxPathLen)
+                                   .arg(stagedFile);
+                    return {};
+                }
 
-            auto writer = vtkSmartPointer<vtkSTLWriter>::New();
-            writer->SetFileName(stagedFile.toUtf8().constData());
-            writer->SetFileTypeToBinary();
-            writer->SetInputData(p->mesh);
-            if (writer->Write() != 1) {
-                outError = QString("Failed to write temporary staged STL for '%1'.").arg(p->name);
-                return {};
+                auto writer = vtkSmartPointer<vtkSTLWriter>::New();
+                writer->SetFileName(stagedFile.toUtf8().constData());
+                writer->SetFileTypeToBinary();
+                writer->SetInputData(p->mesh);
+                if (writer->Write() != 1) {
+                    outError = QString("Failed to write temporary staged STL for '%1'.").arg(p->name);
+                    return {};
+                }
+                effectiveModelPath = stagedFile;
+                effectiveFormat = MARC_MESH_FORMAT_STL;
+                effectiveUnitScale = 0.0;
             }
-            effectiveStl = stagedFile;
         }
 
         QString partBuildCfg = effectiveBuildCfg;
@@ -1048,8 +1241,9 @@ std::vector<Infrastructure::MarcJobModelSpec> BuildPlateScene::createMarcJobSnap
                 return {};
             }
             partBuildCfg = QDir::toNativeSeparators(materializedPath);
-            if (static_cast<std::size_t>(partBuildCfg.toUtf8().size()) > maxPathLen) {
-                outError = QString("Per-part config path exceeds %1-byte V2 DLL buffer limit: %2")
+            if (!useV3UnboundedPaths &&
+                static_cast<std::size_t>(partBuildCfg.toUtf8().size()) > maxPathLen) {
+                outError = QString("Per-part config path exceeds %1-byte V2.0 DLL buffer limit: %2")
                                .arg(maxPathLen)
                                .arg(partBuildCfg);
                 return {};
@@ -1065,18 +1259,66 @@ std::vector<Infrastructure::MarcJobModelSpec> BuildPlateScene::createMarcJobSnap
         spec.transformEpoch = p->transformEpoch;
         spec.partName = p->name;
         spec.originalStem = srcInfo.completeBaseName();
-        spec.effectiveStlPath = effectiveStl;
+        spec.effectiveStlPath = effectiveModelPath;
         spec.buildConfigPath = partBuildCfg;
         spec.stylesConfigPath = (hasCustomCfg && unifiedStyles) ? partBuildCfg : effectiveStylesCfg;
         spec.expectedWorldBounds = p->worldBounds;
         spec.explicitPlacement = explicitParams;
         spec.generateSupports = true;
         spec.hasPerPartConfig = hasCustomCfg;
+        spec.inputFormat = effectiveFormat;
+        spec.povAxisMode = effectivePovAxis;
+        spec.unitScaleOverride = effectiveUnitScale;
 
         snapshot.push_back(std::move(spec));
     }
 
     return snapshot;
+}
+
+bool BuildPlateScene::createSingleModelJobSpec(PartId id,
+                                               const QString& globalBuildConfigPath,
+                                               Infrastructure::MarcJobModelSpec& outSpec,
+                                               QString& outError) const {
+    const ScenePart* p = part(id);
+    if (!p) {
+        outError = QStringLiteral("Selected build-plate part no longer exists.");
+        return false;
+    }
+
+    const QFileInfo srcInfo(p->sourceFilePath);
+    if (!srcInfo.exists() || !srcInfo.isFile()) {
+        outError = QString("Original source mesh file was not found on disk: %1").arg(p->sourceFilePath);
+        return false;
+    }
+
+    QString partBuildCfg = QDir::toNativeSeparators(globalBuildConfigPath);
+    bool hasCustomCfg = false;
+    if (p->hasCustomConfig()) {
+        QString materializedPath;
+        QString matErr;
+        if (const_cast<BuildPlateScene*>(this)->materializePartConfigFile(p->id, materializedPath, matErr)) {
+            partBuildCfg = QDir::toNativeSeparators(materializedPath);
+            hasCustomCfg = true;
+        }
+    }
+
+    outSpec = Infrastructure::MarcJobModelSpec{};
+    outSpec.partId = static_cast<std::int32_t>(p->id);
+    outSpec.transformEpoch = p->transformEpoch;
+    outSpec.partName = p->name;
+    outSpec.originalStem = srcInfo.completeBaseName();
+    outSpec.effectiveStlPath = QDir::toNativeSeparators(srcInfo.absoluteFilePath());
+    outSpec.buildConfigPath = partBuildCfg;
+    outSpec.stylesConfigPath = partBuildCfg;
+    outSpec.expectedWorldBounds = p->worldBounds;
+    outSpec.explicitPlacement = TransformMath::toExplicitPlacementParams(p->transform, p->worldBounds);
+    outSpec.generateSupports = false;
+    outSpec.hasPerPartConfig = hasCustomCfg;
+    outSpec.inputFormat = p->inputFormat;
+    outSpec.povAxisMode = p->povAxisMode;
+    outSpec.unitScaleOverride = p->unitScaleOverride;
+    return true;
 }
 
 } // namespace Scene
