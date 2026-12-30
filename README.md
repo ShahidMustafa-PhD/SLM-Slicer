@@ -14,8 +14,6 @@ Engineered with a strict Clean Architecture core (`core/` $\leftarrow$ `infrastr
 
 ## Table of Contents
 - [Visual Showcase](#visual-showcase)
-  - [GUI Workflow Gallery](#gui-workflow-gallery)
-  - [Native Vector-Sharp DMLS Layer Scan Patterns (SVG)](#native-vector-sharp-dmls-layer-scan-patterns-svg)
 - [System Architecture & Process Isolation](#system-architecture--process-isolation)
 - [Core Engineering Capabilities](#core-engineering-capabilities)
   - [1. Multi-Format 3D Mesh Ingestion & 5×5 Interconversion (ABI v2.2)](#1-multi-format-3d-mesh-ingestion--55-interconversion-abi-v22)
@@ -35,31 +33,10 @@ Engineered with a strict Clean Architecture core (`core/` $\leftarrow$ `infrastr
 
 ## Visual Showcase
 
-> *Maintainer note:* Drop captured PNG screenshots into [`docs/media/gui/`](docs/media/gui/) and representative sliced `.svg` layers into [`docs/media/layers/`](docs/media/layers/) following [`docs/media/MEDIA_CHECKLIST.md`](docs/media/MEDIA_CHECKLIST.md).
-
-### GUI Workflow Gallery
-
-| Build-Plate Preparation & Industrial Ribbon | 22-Segment Laser Styles & Per-Part DoE Overrides |
+| MarcSLM Slicer — Build-Plate Preparation & 3D Supports | MarcSLM Machine Control — 3D Laser-Melting Simulation |
 | :---: | :---: |
-| <img src="docs/media/gui/01_slicer_build_plate_ribbon.png" alt="MarcSLM Build Plate & Industrial Top Ribbon" width="100%"/> | <img src="docs/media/gui/02_global_and_per_part_laser_settings.png" alt="Global & Per-Part 22-Segment Laser Settings" width="100%"/> |
-| *Circular DMLS build plate (Static VTK 9.5), green/blue selection contrast, aligned 3D supports, and 7-tab Top Ribbon (`Midnight Precision Dark`).* | *Graphical 89-parameter DMLS editor + 22 thermal scan styles (`buildStyles`) with live Volumetric Energy Density ($\text{J/mm}^3$) & RTC5 galvo delays.* |
-
-| ABI v2.2 5×5 Mesh Interconversion & Export | 2D/3D Scan-Vector Layer Preview & Animation |
-| :---: | :---: |
-| <img src="docs/media/gui/03_mesh_interconversion_v22.png" alt="5x5 Mesh Interconversion Dialog" width="100%"/> | <img src="docs/media/gui/04_layer_preview_2d_3d_wireframe.png" alt="2D SVG Scan Vector & 3D Wireframe Layer Preview" width="100%"/> |
-| *Atomic conversion & build-plate part export across `STL`, `OBJ`, `AMF`, `3MF`, and `POV-Ray` with live stage progress and structured diagnostics.* | *500×+ vector-crisp 2D laser scan canvas paired with containment-depth 2D-to-3D VTK outer-perimeter wireframe reconstruction and `Animate 3D`.* |
-
-| Machine Control — 3D Laser-Melting Simulation | Machine Control — Live SCANLAB RTC5 & OPC UA HMI |
-| :---: | :---: |
-| <img src="docs/media/gui/05_machine_control_3d_thermal_sim.png" alt="OpenGL 3.3 Core 3D Laser-Melting Simulation" width="100%"/> | <img src="docs/media/gui/06_machine_control_live_rtc5_opcua.png" alt="Live SCANLAB RTC5 & OPC UA Machine Control" width="100%"/> |
-| *OpenGL 3.3 Core `SimViewport3D`: growing 3D sintered strata (`128 MB` VRAM budget), active glowing laser spot + hot wake, and live VED telemetry HUD.* | *Dedicated machine HMI featuring pinned `EMERGENCY STOP`, 0 W fiber-laser pilot scanner diagnostics, and OPC UA PLC cylinder/recoater telemetry.* |
-
-### Native Vector-Sharp DMLS Layer Scan Patterns (SVG)
-
-| Checkerboard Islands & Multi-Loop Contours | Downskin Overhangs & 3D Support Cross-Sections | Multi-Part Gas-Flow-Ordered Exposure |
-| :---: | :---: | :---: |
-| <img src="docs/media/layers/layer_checkerboard_islands.svg" alt="Checkerboard Islands Sliced Layer SVG" width="100%"/> | <img src="docs/media/layers/layer_overhang_and_supports.svg" alt="Overhang and 3D Support Sliced Layer SVG" width="100%"/> | <img src="docs/media/layers/layer_stripes_or_multiparts.svg" alt="Multi-Part Gas-Flow Sliced Layer SVG" width="100%"/> |
-| *Alternating $90^\circ$ checkerboard islands with $67^\circ$ inter-layer rotation and XY seam shifting.* | *Differentiated thermal exposure segments for downskin overhangs, support borders, and support hatches.* | *Shielding-gas-ordered (`-Y -> +Y`) exposure preventing spatter/plume condensate redeposition.* |
+| <img src="docs/media/gui/MarcSLM2.png" alt="MarcSLM Slicer Build Plate, 3D Supports & Industrial Top Ribbon" width="100%"/> | <img src="docs/media/gui/MarcSLM3.png" alt="MarcSLM Machine Control 3D Laser-Melting Simulation & Thermal Telemetry" width="100%"/> |
+| *Circular DMLS build plate (Static VTK 9.5) in `Midnight Precision Dark` showing multi-part placement (`femure` & `MotorStator`), aligned 3D support structures, 7-tab Industrial Top Ribbon (`Supports` tab), `Build Plate Objects` dock, `XYZ & Orientation Inspector`, and `DLL ABI v2.2` / `marc-slm-200` status bar.* | *Out-of-process `MarcSLM Machine Control — marc-slm-200` in Simulation Mode (`SimViewport3D`, OpenGL 3.3 Core): growing 3D sintered strata at Layer `154 / 324` (`Z = 30.900 mm`), 22-segment `THERMAL SEGMENTS` legend, live `LASER TELEMETRY` HUD (`10x`, `600 mm/s`, `6.5 J/mm³`), `Switch to Slicer`, and pinned `EMERGENCY STOP`.* |
 
 ---
 
