@@ -14,6 +14,8 @@ Engineered with a strict Clean Architecture core (`core/` $\leftarrow$ `infrastr
 
 ## Table of Contents
 - [Visual Showcase](#visual-showcase)
+  - [GUI Workflow Gallery](#gui-workflow-gallery)
+  - [Native Vector-Sharp DMLS Layer Scan Patterns (SVG)](#native-vector-sharp-dmls-layer-scan-patterns-svg)
 - [System Architecture & Process Isolation](#system-architecture--process-isolation)
 - [Core Engineering Capabilities](#core-engineering-capabilities)
   - [1. Multi-Format 3D Mesh Ingestion & 5×5 Interconversion (ABI v2.2)](#1-multi-format-3d-mesh-ingestion--55-interconversion-abi-v22)
@@ -33,10 +35,26 @@ Engineered with a strict Clean Architecture core (`core/` $\leftarrow$ `infrastr
 
 ## Visual Showcase
 
+### GUI Workflow Gallery
+
 | MarcSLM Slicer — Build-Plate Preparation & 3D Supports | MarcSLM Machine Control — 3D Laser-Melting Simulation |
 | :---: | :---: |
 | <img src="docs/media/gui/MarcSLM2.png" alt="MarcSLM Slicer Build Plate, 3D Supports & Industrial Top Ribbon" width="100%"/> | <img src="docs/media/gui/MarcSLM3.png" alt="MarcSLM Machine Control 3D Laser-Melting Simulation & Thermal Telemetry" width="100%"/> |
 | *Circular DMLS build plate (Static VTK 9.5) in `Midnight Precision Dark` showing multi-part placement (`femure` & `MotorStator`), aligned 3D support structures, 7-tab Industrial Top Ribbon (`Supports` tab), `Build Plate Objects` dock, `XYZ & Orientation Inspector`, and `DLL ABI v2.2` / `marc-slm-200` status bar.* | *Out-of-process `MarcSLM Machine Control — marc-slm-200` in Simulation Mode (`SimViewport3D`, OpenGL 3.3 Core): growing 3D sintered strata at Layer `154 / 324` (`Z = 30.900 mm`), 22-segment `THERMAL SEGMENTS` legend, live `LASER TELEMETRY` HUD (`10x`, `600 mm/s`, `6.5 J/mm³`), `Switch to Slicer`, and pinned `EMERGENCY STOP`.* |
+
+### Native Vector-Sharp DMLS Layer Scan Patterns (SVG)
+
+> *Tip:* Each preview below is cropped to the active print-plate scan region. Click any layer link to open the full-resolution vector `.svg` and zoom/scroll across individual laser hatch vectors and contours.
+
+| [Layer 121](docs/media/layers/Layer121.svg) — Contours, Overhangs & Supports | [Layer 138](docs/media/layers/Layer138.svg) — Rotated Checkerboard Hatching |
+| :---: | :---: |
+| <a href="docs/media/layers/Layer121.svg"><img src="docs/media/layers/Layer121.svg" alt="Sliced Layer 121 Vector Scan Pattern" width="100%"/></a> | <a href="docs/media/layers/Layer138.svg"><img src="docs/media/layers/Layer138.svg" alt="Sliced Layer 138 Vector Scan Pattern" width="100%"/></a> |
+| *Multi-part cross-section showing perimeter contours, checkerboard islands, and support hatches ([Open full SVG](docs/media/layers/Layer121.svg)).* | *Progressive $67^\circ$ inter-layer hatch rotation and XY island seam shifting across `femure` & `MotorStator` ([Open full SVG](docs/media/layers/Layer138.svg)).* |
+
+| [Layer 152](docs/media/layers/Layer152.svg) — Mid-Build Transition | [Layer 220](docs/media/layers/Layer220.svg) — Upper Geometry Cross-Section |
+| :---: | :---: |
+| <a href="docs/media/layers/Layer152.svg"><img src="docs/media/layers/Layer152.svg" alt="Sliced Layer 152 Vector Scan Pattern" width="100%"/></a> | <a href="docs/media/layers/Layer220.svg"><img src="docs/media/layers/Layer220.svg" alt="Sliced Layer 220 Vector Scan Pattern" width="100%"/></a> |
+| *Evolving downskin/upskin regions and support-to-part interface ([Open full SVG](docs/media/layers/Layer152.svg)).* | *Upper-elevation part cross-section with high-density contour & core infill vectors ([Open full SVG](docs/media/layers/Layer220.svg)).* |
 
 ---
 

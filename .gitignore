@@ -61,6 +61,7 @@ qrc_*
 *.so.*
 *.dylib
 *.dll
+*.dll.a
 *.exe
 *.exp
 *.pdb
@@ -70,13 +71,7 @@ qrc_*
 *.gch
 *.d
 
-# Required prebuilt MarcAPI and SCANLAB RTC5 import libraries / firmware (referenced by CMakeLists.txt)
-!/libmarcapi.dll.a
-!/Machine/RTC5 Files/*.lib
-!/Machine/RTC5 Files/*.dat
-!/Machine/RTC5 Files/*.out
-!/Machine/RTC5 Files/*.rbf
-!/Machine/RTC5 Files/*.txt
+# Binary libraries & vendor SDKs (kept locally on disk, never pushed to repo)
 
 # ----------------------------------------------------------------------------
 # IDEs / editors
@@ -137,13 +132,13 @@ qrc_*
 !/docs/media/layers/.gitkeep
 !/docs/media/layers/*.svg
 
-# Machine submodule local/generated directories
+# Machine submodule local/generated/vendor directories
 /Machine/.git/
 /Machine/install/
 /Machine/build*/
 /Machine/out/
 /Machine/Models/
-/Machine/RTC5 Files/*.zip
+/Machine/RTC5 Files/
 
 # ----------------------------------------------------------------------------
 # Inactive / legacy sources (not part of the active CMake build)
