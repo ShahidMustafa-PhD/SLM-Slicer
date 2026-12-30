@@ -16,6 +16,12 @@ if not defined VCVARS ( echo MSVC vcvars64.bat not found. Install the VS C++ wor
 call "%VCVARS%" >nul || exit /b 1
 cd /d "%ROOT%"
 if /i "%~2"=="clean" rmdir /s /q "build\%PRESET%" 2>nul
+if /i "%PRESET%"=="release-install" (
+  cmake --preset release
+  if errorlevel 1 exit /b 1
+  cmake --build --preset release-install
+  exit /b
+)
 cmake --preset %PRESET% || exit /b 1
 cmake --build --preset %PRESET% || exit /b 1
 if /i "%PRESET%"=="core-tests" ctest --preset core-tests

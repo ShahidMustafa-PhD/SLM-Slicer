@@ -9,11 +9,23 @@
 #include <QFileInfo>
 #include <QIcon>
 #include <QKeySequence>
+#include <QDateTime>
 #include <QMetaObject>
+#include <QPushButton>
 #include <QSettings>
 #include <QStatusBar>
 #include <QThread>
 #include <QUrl>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 #include <array>
 
@@ -173,12 +185,21 @@ PreparedImport prepareImportSnapshot(MarcSLM::Infrastructure::MarcApiService* ap
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
-    , m_scene(new MarcSLM::Scene::BuildPlateScene(100.0, 200.0, this))
-    , m_undoStack(new QUndoStack(this))
-    , m_apiService(std::make_unique<MarcSLM::Infrastructure::MarcApiService>())
-    , m_previewProxyCache(std::make_unique<MarcSLM::Infrastructure::PreviewProxyCache>())
-    , m_supportController(new MarcSLM::Infrastructure::SupportPreviewController(m_scene, m_apiService.get(), this))
 {
+    // Guarantee a writable current working directory even when installed under C:\Program Files\...
+    MarcSLM::Infrastructure::SuitePaths::ensureWritableWorkingDirectory();
+
+    m_scene = new MarcSLM::Scene::BuildPlateScene(100.0, 200.0, this);
+    m_undoStack = new QUndoStack(this);
+    m_apiService = std::make_unique<MarcSLM::Infrastructure::MarcApiService>();
+    m_previewProxyCache = std::make_unique<MarcSLM::Infrastructure::PreviewProxyCache>();
+    m_supportController = new MarcSLM::Infrastructure::SupportPreviewController(m_scene, m_apiService.get(), this);
+    m_machineBridge = new MarcSLM::Infrastructure::MachineControlBridge(this);
+    m_machineProfiles = MarcSLM::Core::Machine::defaultMachineProfiles();
+    m_activeSliceOutputDir = MarcSLM::Infrastructure::SuitePaths::defaultSliceOutputDir();
+    m_lastExportedMarcPath = MarcSLM::Infrastructure::SuitePaths::findNewestMarcSliceFile(
+        {m_activeSliceOutputDir, MarcSLM::Infrastructure::SuitePaths::executableDir() + QStringLiteral("/OutPut")});
+
     setupUserInterface();
     updateSidebarStatistics();
     restoreWorkspaceState();
@@ -287,6 +308,12 @@ void MainWindow::setupUserInterface()
     m_dllAbiStatusLabel = new QLabel(tr("ABI: checking"), status);
     m_dllAbiStatusLabel->setObjectName(QStringLiteral("statusPill"));
 
+    m_machineStatusBtn = new QPushButton(tr("Machine: Stopped"), status);
+    m_machineStatusBtn->setObjectName(QStringLiteral("statusPill"));
+    m_machineStatusBtn->setFlat(true);
+    m_machineStatusBtn->setCursor(Qt::PointingHandCursor);
+    m_machineStatusBtn->setToolTip(tr("Click to launch or switch to MarcSLM Machine Control (Ctrl+M)"));
+
     m_modelCountLabel = new QLabel(tr("Models: 0"), status);
     m_modelCountLabel->setObjectName(QStringLiteral("statusPill"));
 
@@ -304,6 +331,7 @@ void MainWindow::setupUserInterface()
     status->addPermanentWidget(m_sceneStatusLabel);
     status->addPermanentWidget(m_configStatusLabel);
     status->addPermanentWidget(m_dllAbiStatusLabel);
+    status->addPermanentWidget(m_machineStatusBtn);
     status->addPermanentWidget(m_modelCountLabel);
     status->addPermanentWidget(progressBar);
     status->addPermanentWidget(m_coordLabel);
@@ -442,10 +470,16 @@ void MainWindow::connectSignalsAndSlots()
                 this, &MainWindow::onLayerViewerRequested);
         connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::openOutputFolderRequested,
                 this, [this]() {
-                    const QString output = QCoreApplication::applicationDirPath() + QStringLiteral("/OutPut");
+                    const QString output = activeSliceOutputDirectory();
                     QDir().mkpath(output);
                     QDesktopServices::openUrl(QUrl::fromLocalFile(output));
                 });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::openMachineControlRequested,
+                this, [this]() { openOrFocusMachineControl(false); });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::sendSliceToMachineRequested,
+                this, [this]() { openOrFocusMachineControl(true); });
+        connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::machineProfileChanged,
+                this, [this](int idx) { onMachineProfileSelected(idx, true); });
         connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::autoUpdateSupportsToggled,
                 m_supportController, &MarcSLM::Infrastructure::SupportPreviewController::setAutoUpdateEnabled);
         connect(m_ribbon, &MarcSLM::Presentation::IndustrialRibbonBar::supportsVisibilityToggled,
@@ -529,6 +563,29 @@ void MainWindow::connectSignalsAndSlots()
         m_ribbon->bindDockViewActions(m_modelsDock->toggleViewAction(),
                                       m_inspectorDock->toggleViewAction(),
                                       m_logDock->toggleViewAction());
+
+        QStringList profileLabels;
+        for (const auto& mp : m_machineProfiles) {
+            profileLabels.push_back(QString::fromStdString(mp.displayName));
+        }
+        m_ribbon->setMachineProfiles(profileLabels, m_selectedMachineIndex);
+    }
+
+    if (m_machineStatusBtn) {
+        connect(m_machineStatusBtn, &QPushButton::clicked, this, [this]() {
+            openOrFocusMachineControl(false);
+        });
+    }
+
+    if (m_machineBridge) {
+        connect(m_machineBridge, &MarcSLM::Infrastructure::MachineControlBridge::logMessage,
+                this, &MainWindow::appendLogMessage);
+        connect(m_machineBridge, &MarcSLM::Infrastructure::MachineControlBridge::raiseSlicerWindowRequested,
+                this, &MainWindow::bringSlicerWindowToForeground);
+        connect(m_machineBridge, &MarcSLM::Infrastructure::MachineControlBridge::stateChanged,
+                this, [this](MarcSLM::Infrastructure::MachineRunState, const QString&) {
+                    refreshMachineControlUiState();
+                });
     }
 
     // ---- 4. Single Authoritative Undo / Redo Registration ----
@@ -632,6 +689,12 @@ void MainWindow::connectSignalsAndSlots()
             openPartParametersDialog(m_scene->selectedPartIds());
         }
     });
+    addShortcut(QKeySequence(QStringLiteral("Ctrl+M")), tr("Open or Switch to Machine Control"), [this]() {
+        openOrFocusMachineControl(false);
+    });
+    addShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+M")), tr("Send Latest Slice to Machine Control"), [this]() {
+        openOrFocusMachineControl(true);
+    });
 
     const std::array<std::pair<QString, MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset>, 6> cameras = {{
         {QStringLiteral("0"), MarcSLM::Infrastructure::BuildPlateViewport::CameraPreset::Isometric},
@@ -675,11 +738,28 @@ void MainWindow::restoreWorkspaceState()
     if (settings.contains(QStringLiteral("window/state"))) {
         restoreState(settings.value(QStringLiteral("window/state")).toByteArray());
     }
+    if (settings.contains(QStringLiteral("machine/selectedProfileId"))) {
+        const QString savedId = settings.value(QStringLiteral("machine/selectedProfileId")).toString();
+        for (std::size_t i = 0; i < m_machineProfiles.size(); ++i) {
+            if (QString::fromStdString(m_machineProfiles[i].id) == savedId) {
+                onMachineProfileSelected(static_cast<int>(i), false);
+                if (m_ribbon) {
+                    QStringList labels;
+                    for (const auto& mp : m_machineProfiles) {
+                        labels.push_back(QString::fromStdString(mp.displayName));
+                    }
+                    m_ribbon->setMachineProfiles(labels, static_cast<int>(i));
+                }
+                break;
+            }
+        }
+    }
     if (m_ribbon) {
         m_ribbon->bindDockViewActions(m_modelsDock->toggleViewAction(),
                                       m_inspectorDock->toggleViewAction(),
                                       m_logDock->toggleViewAction());
     }
+    refreshMachineControlUiState();
 }
 
 void MainWindow::saveWorkspaceState()
@@ -766,6 +846,7 @@ void MainWindow::updateSidebarStatistics()
                                      anySupports);
         m_ribbon->setPlacementModeValue(m_placementMode);
     }
+    refreshMachineControlUiState();
 }
 
 void MainWindow::updateProgressDisplay(const QString& message, int percent)
@@ -858,11 +939,12 @@ void MainWindow::onSliceButtonClicked()
     if (m_ribbon) m_ribbon->updateJobBusyState(true, false);
     updateProgressDisplay(tr("Slicing models..."), -1);
 
+    const QDateTime sliceStartTime = QDateTime::currentDateTime();
     const std::vector<MarcSLM::Infrastructure::MarcJobModelSpec> requestModelsCopy = request.models;
     MarcSLM::Infrastructure::MarcApiService* api = m_apiService.get();
     QPointer<MainWindow> self(this);
 
-    QThread *workerThread = QThread::create([self, api, req = std::move(request), requestModelsCopy]() {
+    QThread *workerThread = QThread::create([self, api, req = std::move(request), requestModelsCopy, sliceStartTime]() {
         auto onProg = [self](const QString& msg, int pct) {
             if (!self) return;
             QMetaObject::invokeMethod(self.data(), [self, msg, pct]() {
@@ -879,18 +961,38 @@ void MainWindow::onSliceButtonClicked()
         MarcSLM::Infrastructure::MarcJobOutcome outcome = api->runSliceJob(req, onProg, onLog);
 
         if (!self) return;
-        QMetaObject::invokeMethod(self.data(), [self, outcome = std::move(outcome), requestModelsCopy]() {
+        QMetaObject::invokeMethod(self.data(), [self, outcome = std::move(outcome), requestModelsCopy, sliceStartTime]() {
             if (!self) return;
             if (!outcome.supportOutputs.empty() && self->m_supportController) {
                 self->m_supportController->applySupportOutputs(outcome.supportOutputs, requestModelsCopy);
             }
             if (outcome.succeeded) {
-                self->statusBar()->showMessage(tr("Slicing and export completed."), 8000);
+                const QStringList candidateOutDirs = {
+                    self->m_activeSliceOutputDir,
+                    MarcSLM::Infrastructure::SuitePaths::defaultSliceOutputDir(),
+                    QDir::current().filePath(QStringLiteral("OutPut")),
+                    MarcSLM::Infrastructure::SuitePaths::executableDir() + QStringLiteral("/OutPut")
+                };
+                const QString newestMarc = MarcSLM::Infrastructure::SuitePaths::findNewestMarcSliceFile(
+                    candidateOutDirs, sliceStartTime);
+                if (!newestMarc.isEmpty()) {
+                    self->m_lastExportedMarcPath = newestMarc;
+                    self->m_activeSliceOutputDir = QFileInfo(newestMarc).absolutePath();
+                    self->appendLogMessage(
+                        tr("-Slice build file ready for Machine Control: %1").arg(newestMarc));
+                }
+                self->refreshMachineControlUiState();
+                self->statusBar()->showMessage(
+                    newestMarc.isEmpty()
+                        ? tr("Slicing and export completed.")
+                        : tr("Slicing completed ('%1') — click 'Send Slice to Machine' (Ctrl+Shift+M) to open in Machine Control.")
+                              .arg(QFileInfo(newestMarc).fileName()),
+                    9000);
                 if (self->m_layerPreviewWindow) {
                     const double lt = self->m_scene ? self->m_scene->globalConfig().getDouble("layer_thickness") : 0.2;
                     const double pr = self->m_scene ? self->m_scene->plateRadius() : 100.0;
                     self->m_layerPreviewWindow->syncWithSlicerContext(
-                        QCoreApplication::applicationDirPath() + QStringLiteral("/OutPut"), lt, pr, true);
+                        self->activeSliceOutputDirectory(), lt, pr, true);
                 }
             } else if (outcome.cancelled) {
                 self->statusBar()->showMessage(tr("Slicing cancelled."), 5000);
@@ -1102,7 +1204,7 @@ void MainWindow::onLayerViewerRequested()
 
     const double layerThicknessMm = m_scene ? m_scene->globalConfig().getDouble("layer_thickness") : 0.20;
     const double plateRadiusMm = m_scene ? m_scene->plateRadius() : 100.0;
-    const QString outSearchRoot = QCoreApplication::applicationDirPath() + QStringLiteral("/OutPut");
+    const QString outSearchRoot = activeSliceOutputDirectory();
 
     m_layerPreviewWindow->syncWithSlicerContext(outSearchRoot, layerThicknessMm, plateRadiusMm, true);
     m_layerPreviewWindow->show();
@@ -1314,6 +1416,8 @@ bool MainWindow::buildSliceJobRequest(MarcSLM::Infrastructure::MarcJobRequest& o
     outRequest.placementMode = m_placementMode;
     outRequest.configJsonPath = QDir::toNativeSeparators(buildCfgQStr);
     outRequest.stylesJsonPath = QDir::toNativeSeparators(stylesCfgQStr);
+    m_activeSliceOutputDir = MarcSLM::Infrastructure::SuitePaths::defaultSliceOutputDir();
+    outRequest.outputDirectory = QDir::toNativeSeparators(m_activeSliceOutputDir);
     outRequest.configSummary = m_buildConfigSummary;
     outRequest.models = std::move(models);
     return true;
@@ -1652,4 +1756,155 @@ void MainWindow::reimportPartWithOptions(int partId, int povAxisMode, double uni
     });
 
     thread->start();
+}
+
+// ============================================================================
+// Integrated Machine Control Suite Bridge Handlers
+// ============================================================================
+
+QString MainWindow::activeSliceOutputDirectory() const
+{
+    if (!m_activeSliceOutputDir.isEmpty() && QDir(m_activeSliceOutputDir).exists()) {
+        return m_activeSliceOutputDir;
+    }
+    return MarcSLM::Infrastructure::SuitePaths::defaultSliceOutputDir();
+}
+
+void MainWindow::onMachineProfileSelected(int index, bool persist)
+{
+    if (index < 0 || static_cast<std::size_t>(index) >= m_machineProfiles.size()) {
+        return;
+    }
+    m_selectedMachineIndex = index;
+    const auto& profile = m_machineProfiles[static_cast<std::size_t>(index)];
+
+    if (m_scene) {
+        m_scene->setBuildVolume(profile.plateRadiusMm, profile.maxBuildHeightMm);
+        MarcSLM::Config::BuildConfig cfg = m_scene->globalConfig();
+        cfg.setValue("printer_id", profile.printerConfigId);
+        m_scene->setGlobalConfig(cfg);
+    }
+
+    if (persist) {
+        QSettings settings(QStringLiteral("ShahidMustafa"), QStringLiteral("MarcSLM"));
+        settings.setValue(QStringLiteral("machine/selectedProfileId"), QString::fromStdString(profile.id));
+        appendLogMessage(
+            tr("-Selected DMLS Machine Profile: %1 (Plate D%2 x %3 mm)")
+                .arg(QString::fromStdString(profile.displayName))
+                .arg(profile.plateRadiusMm * 2.0, 0, 'f', 0)
+                .arg(profile.maxBuildHeightMm, 0, 'f', 0));
+    }
+    refreshMachineControlUiState();
+}
+
+void MainWindow::refreshMachineControlUiState()
+{
+    const bool dark = MarcSLM::Presentation::ThemeManager::instance().isDark();
+    const QString okColor   = dark ? QStringLiteral("#34D399") : QStringLiteral("#059669");
+    const QString simColor  = dark ? QStringLiteral("#38BDF8") : QStringLiteral("#0284C7");
+    const QString warnColor = dark ? QStringLiteral("#FBBF24") : QStringLiteral("#B45309");
+
+    const auto st = m_machineBridge ? m_machineBridge->state()
+                                    : MarcSLM::Infrastructure::MachineRunState::Stopped;
+    const bool running = (st != MarcSLM::Infrastructure::MachineRunState::Stopped);
+    const bool hasSlice = !m_lastExportedMarcPath.isEmpty() && QFileInfo::exists(m_lastExportedMarcPath);
+
+    QString ribbonBadge = tr("Stopped");
+    QString pillColor;
+    switch (st) {
+    case MarcSLM::Infrastructure::MachineRunState::Launching:
+        ribbonBadge = tr("Launching...");
+        pillColor = simColor;
+        break;
+    case MarcSLM::Infrastructure::MachineRunState::Ready:
+        ribbonBadge = tr("Ready");
+        pillColor = okColor;
+        break;
+    case MarcSLM::Infrastructure::MachineRunState::Simulating:
+        ribbonBadge = tr("3D Sim Active");
+        pillColor = simColor;
+        break;
+    case MarcSLM::Infrastructure::MachineRunState::BuildActive:
+        ribbonBadge = tr("LASER ACTIVE");
+        pillColor = warnColor;
+        break;
+    case MarcSLM::Infrastructure::MachineRunState::Stopped:
+    default:
+        ribbonBadge = tr("Stopped");
+        break;
+    }
+
+    if (m_machineStatusBtn && m_machineBridge) {
+        m_machineStatusBtn->setText(m_machineBridge->statusText());
+        m_machineStatusBtn->setStyleSheet(
+            pillColor.isEmpty()
+                ? QString()
+                : QString("QPushButton#statusPill { color: %1; font-weight: 600; }").arg(pillColor));
+    }
+
+    if (m_ribbon) {
+        m_ribbon->updateMachineControlState(running, ribbonBadge, hasSlice);
+    }
+}
+
+void MainWindow::openOrFocusMachineControl(bool sendLatestSlice)
+{
+    if (!m_machineBridge || m_machineProfiles.empty()) {
+        return;
+    }
+
+    const std::size_t idx = (m_selectedMachineIndex >= 0 &&
+                             static_cast<std::size_t>(m_selectedMachineIndex) < m_machineProfiles.size())
+                                ? static_cast<std::size_t>(m_selectedMachineIndex)
+                                : 0u;
+    const auto& profile = m_machineProfiles[idx];
+
+    QString marcPath;
+    if (sendLatestSlice) {
+        if (m_lastExportedMarcPath.isEmpty() || !QFileInfo::exists(m_lastExportedMarcPath)) {
+            const QStringList searchDirs = {
+                activeSliceOutputDirectory(),
+                MarcSLM::Infrastructure::SuitePaths::defaultSliceOutputDir(),
+                MarcSLM::Infrastructure::SuitePaths::executableDir() + QStringLiteral("/OutPut")
+            };
+            m_lastExportedMarcPath = MarcSLM::Infrastructure::SuitePaths::findNewestMarcSliceFile(searchDirs);
+        }
+        if (m_lastExportedMarcPath.isEmpty() || !QFileInfo::exists(m_lastExportedMarcPath)) {
+            QMessageBox::information(
+                this,
+                tr("No Slice File Available"),
+                tr("No generated .marc slice file was found yet.\n\n"
+                   "Click 'SLICE & EXPORT' (Ctrl+B) first to generate a build file."));
+            return;
+        }
+        marcPath = m_lastExportedMarcPath;
+    }
+
+    QString cfgPath;
+    if (!buildConfigFilePath.empty() && std::filesystem::exists(buildConfigFilePath)) {
+        cfgPath = QString::fromStdWString(buildConfigFilePath.wstring());
+    }
+
+    QString err;
+    if (!m_machineBridge->launchOrFocusMachine(profile, marcPath, cfgPath, &err)) {
+        QMessageBox::warning(this, tr("Machine Control Launch Error"), err);
+    }
+    refreshMachineControlUiState();
+}
+
+void MainWindow::bringSlicerWindowToForeground()
+{
+    if (isMinimized()) {
+        showNormal();
+    } else {
+        show();
+    }
+    raise();
+    activateWindow();
+#ifdef _WIN32
+    HWND hwnd = reinterpret_cast<HWND>(winId());
+    if (hwnd) {
+        SetForegroundWindow(hwnd);
+    }
+#endif
 }

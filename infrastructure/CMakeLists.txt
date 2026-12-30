@@ -8,6 +8,10 @@ add_library(MarcInfrastructure STATIC
     MarcApiService.hpp
     io/PreviewProxyCache.cpp
     io/PreviewProxyCache.hpp
+    paths/SuitePaths.cpp
+    paths/SuitePaths.hpp
+    machine/MachineControlBridge.cpp
+    machine/MachineControlBridge.hpp
     config/JsoncConfigReader.cpp
     config/JsoncConfigReader.hpp
     scene/BuildPlateScene.cpp
@@ -26,6 +30,7 @@ add_library(MarcInfrastructure STATIC
 target_link_libraries(MarcInfrastructure PUBLIC
     MarcCore
     Qt6::Core
+    Qt6::Network
     Qt6::Widgets
     VTK::CommonCore
     VTK::CommonDataModel
@@ -94,6 +99,8 @@ if(MSVC)
     set_source_files_properties(
         MarcApiService.cpp
         io/PreviewProxyCache.cpp
+        paths/SuitePaths.cpp
+        machine/MachineControlBridge.cpp
         config/JsoncConfigReader.cpp
         scene/BuildPlateScene.cpp
         scene/SupportPreviewController.cpp

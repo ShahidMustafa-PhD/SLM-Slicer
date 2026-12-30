@@ -29,5 +29,6 @@
         <file>icons/select_all.svg</file>
         <file>icons/convert_mesh.svg</file>
         <file>icons/export_mesh.svg</file>
+        <file>icons/machine_control.svg</file>
     </qresource>
 </RCC>

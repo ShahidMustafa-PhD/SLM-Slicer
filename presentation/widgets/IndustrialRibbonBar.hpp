@@ -12,6 +12,7 @@ class QButtonGroup;
 class QCheckBox;
 class QComboBox;
 class QFrame;
+class QLabel;
 class QSlider;
 class QStackedWidget;
 class QTabBar;
@@ -56,6 +57,10 @@ public:
     void updateV22InterconversionState(bool canConvertFile,
                                        bool canExportLoaded,
                                        const QString& unavailableReason = QString());
+    void setMachineProfiles(const QStringList& profileLabels, int selectedIndex);
+    void updateMachineControlState(bool machineRunning,
+                                   const QString& statusBadgeText,
+                                   bool hasSliceReadyToSend);
     void setActiveGizmoMode(Infrastructure::GizmoMode mode);
     void setRibbonCollapsed(bool collapsed, bool persist = true);
     bool isRibbonCollapsed() const noexcept { return m_collapsed; }
@@ -103,6 +108,9 @@ signals:
     void cancelJobRequested();
     void layerPreviewRequested();
     void openOutputFolderRequested();
+    void openMachineControlRequested();
+    void sendSliceToMachineRequested();
+    void machineProfileChanged(int profileIndex);
 
     // View & Workspace
     void fitAllRequested();
@@ -144,6 +152,7 @@ private:
     QToolButton* m_qatUndoBtn = nullptr;
     QToolButton* m_qatRedoBtn = nullptr;
     QToolButton* m_qatSliceBtn = nullptr;
+    QToolButton* m_qatMachineBtn = nullptr;
     QToolButton* m_qatThemeBtn = nullptr;
     QToolButton* m_collapseBtn = nullptr;
 
@@ -186,6 +195,13 @@ private:
     QString m_v22UnavailableReason;
     int m_cachedSelectedCount = 0;
     bool m_cachedAnyJobBusy = false;
+
+    // Integrated Machine Control Suite controls
+    QToolButton* m_btnOpenMachine = nullptr;
+    QToolButton* m_btnSendSlice = nullptr;
+    QComboBox* m_machineProfileCombo = nullptr;
+    QLabel* m_machineStateBadge = nullptr;
+    bool m_hasSliceReadyForMachine = false;
 };
 
 } // namespace Presentation

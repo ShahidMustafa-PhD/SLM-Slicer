@@ -21,9 +21,12 @@
 #include "../core/config/BuildConfig.hpp"
 #include "../core/config/BuildConfigSummary.hpp"
 #include "../core/io/MarcMeshIoContract.hpp"
+#include "../core/machine/MachineProfile.hpp"
 #include "../infrastructure/MarcApiService.hpp"
 #include "../infrastructure/config/JsoncConfigReader.hpp"
 #include "../infrastructure/io/PreviewProxyCache.hpp"
+#include "../infrastructure/machine/MachineControlBridge.hpp"
+#include "../infrastructure/paths/SuitePaths.hpp"
 #include "../infrastructure/scene/BuildPlateScene.hpp"
 #include "../infrastructure/scene/SupportPreviewController.hpp"
 #include "../infrastructure/vtk/BuildPlateViewport.hpp"
@@ -37,6 +40,7 @@
 #include "../presentation/widgets/SceneObjectListWidget.hpp"
 #include "../presentation/widgets/TransformInspectorWidget.hpp"
 
+class QPushButton;
 class QThread;
 
 class MainWindow : public QMainWindow
@@ -78,6 +82,7 @@ private:
     std::unique_ptr<MarcSLM::Infrastructure::MarcApiService> m_apiService;
     std::unique_ptr<MarcSLM::Infrastructure::PreviewProxyCache> m_previewProxyCache;
     MarcSLM::Infrastructure::SupportPreviewController *m_supportController = nullptr;
+    MarcSLM::Infrastructure::MachineControlBridge *m_machineBridge = nullptr;
     MarcSLM::Infrastructure::BuildPlateViewport *m_viewport = nullptr;
     MarcSLM::Presentation::SceneObjectListWidget *m_objectList = nullptr;
     MarcSLM::Presentation::TransformInspectorWidget *m_transformInspector = nullptr;
@@ -88,6 +93,7 @@ private:
     QLabel *m_modelCountLabel = nullptr;
     QLabel *m_configStatusLabel = nullptr;
     QLabel *m_dllAbiStatusLabel = nullptr;
+    QPushButton *m_machineStatusBtn = nullptr;
     QLabel *m_sceneStatusLabel = nullptr;
     QLabel *m_coordLabel = nullptr;
     QPointer<QThread> m_sliceThread;
@@ -106,6 +112,10 @@ private:
     bool m_hasLoadedConfig = false;
     MarcPlacementMode m_placementMode = MARC_PLACEMENT_GUI_EXPLICIT_XYZ;
     std::unique_ptr<QTemporaryDir> m_sliceStagingDir;
+    std::vector<MarcSLM::Core::Machine::MachineProfile> m_machineProfiles;
+    int m_selectedMachineIndex = 0;
+    QString m_lastExportedMarcPath;
+    QString m_activeSliceOutputDir;
 
     // ==================== UI Setup & Theme Helpers ====================
     void setupUserInterface();
@@ -131,6 +141,13 @@ private:
                                 MarcSLM::Infrastructure::LoadedModelExportRequest& outRequest);
     void reimportPartWithOptions(int partId, int povAxisMode, double unitScaleOverride);
     bool isJobBusy() const noexcept;
+
+    // ==================== Integrated Machine Control Suite ====================
+    void openOrFocusMachineControl(bool sendLatestSlice);
+    void onMachineProfileSelected(int index, bool persist = true);
+    void refreshMachineControlUiState();
+    void bringSlicerWindowToForeground();
+    QString activeSliceOutputDirectory() const;
 };
 
 #endif // MAINWINDOW_H

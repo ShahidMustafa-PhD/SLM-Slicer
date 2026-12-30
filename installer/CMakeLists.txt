@@ -1,8 +1,6 @@
 # ========================================
-# INSTALLER HELPER MODULE & CPACK SETTINGS
+# MARCSLM SUITE INSTALLER & DEPLOYMENT MODULE
 # ========================================
-# Note: Provides reusable deployment helpers called by the root CMakeLists.txt
-# so there is a single, non-conflicting installation layout.
 
 cmake_minimum_required(VERSION 3.21)
 
@@ -15,31 +13,69 @@ message(STATUS "Main app target: ${MAIN_APP_TARGET}")
 message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 message(STATUS "Install prefix: ${CMAKE_INSTALL_PREFIX}")
 
-# Deploy exact Qt6 runtime DLLs & plugins for the installed executable via windeployqt,
-# plus any shared target runtime DLLs (e.g., if VTK is built as shared libraries).
+# 1. Harvest MSVC C/C++ runtime redistributable DLLs (vcruntime140*.dll, msvcp140*.dll, concrt140.dll)
+#    into bin/ so remote Windows PCs without Visual Studio installed run out-of-the-box.
+set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION "bin")
+set(CMAKE_INSTALL_UCRT_LIBRARIES FALSE)
+include(InstallRequiredSystemLibraries)
+
+if(MSVC AND NOT CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
+    # Fallback search for VS 2022 / VS 18 Redist folder when InstallRequiredSystemLibraries misses newer toolsets
+    if(DEFINED CMAKE_CXX_COMPILER)
+        get_filename_component(_cl_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        get_filename_component(_vc_tools_root "${_cl_dir}/../../../../../../Redist/MSVC" ABSOLUTE)
+        if(EXISTS "${_vc_tools_root}")
+            file(GLOB _msvc_crt_dlls
+                "${_vc_tools_root}/*/x64/Microsoft.VC*.CRT/vcruntime140*.dll"
+                "${_vc_tools_root}/*/x64/Microsoft.VC*.CRT/msvcp140*.dll"
+                "${_vc_tools_root}/*/x64/Microsoft.VC*.CRT/concrt140*.dll"
+            )
+            if(_msvc_crt_dlls)
+                list(REMOVE_DUPLICATES _msvc_crt_dlls)
+                install(FILES ${_msvc_crt_dlls} DESTINATION "bin" COMPONENT Runtime)
+                message(STATUS "Bundling MSVC CRT runtime DLLs from: ${_vc_tools_root}")
+            endif()
+        endif()
+    endif()
+endif()
+
+# 2. Deploy Qt6 runtime DLLs, Qt plugins, and qt.conf across all suite executables/DLLs
 function(install_runtime_dependencies)
     set(options "")
     set(oneValueArgs TARGET DESTINATION QT_ROOT)
-    set(multiValueArgs "")
+    set(multiValueArgs EXTRA_BINARIES)
     cmake_parse_arguments(ARG "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
 
-    # Install any CMake-tracked shared library runtime DLLs (expands to empty when VTK is static)
     install(FILES $<TARGET_RUNTIME_DLLS:${ARG_TARGET}>
+        DESTINATION "${ARG_DESTINATION}"
+        COMPONENT Runtime
+    )
+
+    # Emit qt.conf locking Qt plugin & prefix discovery strictly to bin/ (never C:\Qt)
+    set(_qt_conf_file "${CMAKE_CURRENT_BINARY_DIR}/qt.conf")
+    file(WRITE "${_qt_conf_file}" "[Paths]\nPrefix = .\nPlugins = .\n")
+    install(FILES "${_qt_conf_file}"
         DESTINATION "${ARG_DESTINATION}"
         COMPONENT Runtime
     )
 
     set(_windeployqt "${ARG_QT_ROOT}/bin/windeployqt.exe")
     if(EXISTS "${_windeployqt}")
+        set(_extra_bins_joined "${ARG_EXTRA_BINARIES}")
         install(CODE "
-            set(_exe \"\${CMAKE_INSTALL_PREFIX}/${ARG_DESTINATION}/${ARG_TARGET}.exe\")
             set(_deploy_dir \"\${CMAKE_INSTALL_PREFIX}/${ARG_DESTINATION}\")
+            set(_bins \"\${_deploy_dir}/${ARG_TARGET}.exe\")
+            foreach(_eb IN ITEMS ${_extra_bins_joined})
+                if(EXISTS \"\${_deploy_dir}/\${_eb}\")
+                    list(APPEND _bins \"\${_deploy_dir}/\${_eb}\")
+                endif()
+            endforeach()
             if(\"\${CMAKE_INSTALL_CONFIG_NAME}\" STREQUAL \"Debug\")
                 set(_qt_cfg \"--debug\")
             else()
                 set(_qt_cfg \"--release\")
             endif()
-            message(STATUS \"Running windeployqt (\${_qt_cfg}) on \${_exe}\")
+            message(STATUS \"Running windeployqt (\${_qt_cfg}) on suite binaries: \${_bins}\")
             execute_process(
                 COMMAND \"${_windeployqt}\"
                     --dir \"\${_deploy_dir}\"
@@ -47,7 +83,7 @@ function(install_runtime_dependencies)
                     --no-system-d3d-compiler
                     --no-opengl-sw
                     \${_qt_cfg}
-                    \"\${_exe}\"
+                    \${_bins}
                 RESULT_VARIABLE _wd_res
             )
             if(NOT _wd_res EQUAL 0)
@@ -60,16 +96,16 @@ function(install_runtime_dependencies)
 endfunction()
 
 # ========================================
-# CPACK CONFIGURATION (Optional)
+# CPACK PORTABLE ARCHIVE CONFIGURATION
 # ========================================
 set(CPACK_GENERATOR "ZIP")
-set(CPACK_PACKAGE_NAME "MarcSLM")
-set(CPACK_PACKAGE_VENDOR "Marc Inc.")
-set(CPACK_PACKAGE_VERSION "1.0.0")
-set(CPACK_PACKAGE_VERSION_MAJOR "1")
-set(CPACK_PACKAGE_VERSION_MINOR "0")
+set(CPACK_PACKAGE_NAME "MarcSLM_Suite")
+set(CPACK_PACKAGE_VENDOR "Shahid Mustafa")
+set(CPACK_PACKAGE_VERSION "4.1.0")
+set(CPACK_PACKAGE_VERSION_MAJOR "4")
+set(CPACK_PACKAGE_VERSION_MINOR "1")
 set(CPACK_PACKAGE_VERSION_PATCH "0")
-set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "MarcSLM Qt Application (${CMAKE_BUILD_TYPE} Build)")
-set(CPACK_PACKAGE_FILE_NAME "MarcSLM-1.0.0-${CMAKE_BUILD_TYPE}")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "MarcSLM DMLS Slicer & Machine Control Suite")
+set(CPACK_PACKAGE_FILE_NAME "MarcSLM_Suite-4.1.0-win64")
 
 include(CPack)

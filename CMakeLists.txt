@@ -50,11 +50,21 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 
-# Set default install prefix to install folder in project root
+# Set default install prefix to MarcSLM_Install in project root
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
-  set(CMAKE_INSTALL_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/install" CACHE PATH "Install prefix" FORCE)
+  set(CMAKE_INSTALL_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/MarcSLM_Install" CACHE PATH "Install prefix" FORCE)
 endif()
 message(STATUS "Install prefix: ${CMAKE_INSTALL_PREFIX}")
+
+option(MARCSLM_BUILD_MACHINE "Build integrated Machine Control suite (MarcSLM_Launcher + MarcControl.dll)" ON)
+
+# Optional vcpkg discovery fallback for Machine Control (nlohmann_json, open62541)
+if(MARCSLM_BUILD_MACHINE AND EXISTS "C:/vcpkg/installed/x64-windows")
+  list(FIND CMAKE_PREFIX_PATH "C:/vcpkg/installed/x64-windows" _root_vcpkg_idx)
+  if(_root_vcpkg_idx EQUAL -1)
+    list(APPEND CMAKE_PREFIX_PATH "C:/vcpkg/installed/x64-windows")
+  endif()
+endif()
 
 set(CMAKE_VERBOSE_MAKEFILE OFF)
 
@@ -70,7 +80,9 @@ set(CMAKE_WIN32_EXECUTABLE TRUE)
 
 set(Qt6_DIR "C:/Qt/6.9.3/msvc2022_64/lib/cmake/Qt6" CACHE PATH "Qt6 CMake config directory")
 # Find Qt6
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Svg Xml SvgWidgets Concurrent)
+find_package(Qt6 REQUIRED COMPONENTS
+  Core Gui Widgets Svg Xml SvgWidgets Concurrent Network OpenGL OpenGLWidgets
+)
 
 if(NOT VTK_DIR OR NOT EXISTS "${VTK_DIR}")
   set(VTK_DIR "C:/src/vtk-build/lib/cmake/vtk-9.5" CACHE PATH "Path to static VTK CMake config directory" FORCE)
@@ -127,6 +139,11 @@ add_subdirectory(presentation)
 # =========================
 set(LIBDIRQT ${CMAKE_CURRENT_SOURCE_DIR}/marc_qtsrc)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/MarcSLM)
+
+if(MARCSLM_BUILD_MACHINE)
+    set(MARCSLM_SUITE_RUNTIME_DIR "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+    add_subdirectory(Machine)
+endif()
 
 set(UI_FILES)
 set(SRC_FILES
@@ -200,6 +217,10 @@ if(BUILD_TESTING)
 endif()
 
 set(MAIN_APP_TARGET MarcSLM)  # Must be set AFTER add_executable
+
+if(MARCSLM_BUILD_MACHINE AND TARGET MarcControl AND TARGET MarcSLM_Launcher)
+    add_dependencies(MarcSLM MarcControl MarcSLM_Launcher)
+endif()
 
 set_target_properties(MarcSLM PROPERTIES WIN32_EXECUTABLE TRUE)
 target_compile_definitions(MarcSLM PRIVATE QT_NO_TRANSLATION)
@@ -302,6 +323,14 @@ message(STATUS "MinGW runtime DLLs for libmarcapi.dll: ${MINGW_RUNTIME_DLLS}")
 
 # Post-build: Deploy Qt dependencies, libmarcapi.dll, and matching MinGW runtime DLLs
 if(WIN32)
+    set(_windeploy_targets "$<TARGET_FILE:${MAIN_APP_TARGET}>")
+    if(MARCSLM_BUILD_MACHINE AND TARGET MarcControl AND TARGET MarcSLM_Launcher)
+        list(APPEND _windeploy_targets
+            "$<TARGET_FILE:MarcSLM_Launcher>"
+            "$<TARGET_FILE:MarcControl>"
+        )
+    endif()
+
     add_custom_command(TARGET ${MAIN_APP_TARGET} POST_BUILD
         COMMAND "${Qt6_ROOT}/bin/windeployqt.exe"
             --dir "$<TARGET_FILE_DIR:${MAIN_APP_TARGET}>"
@@ -309,8 +338,8 @@ if(WIN32)
             --no-system-d3d-compiler
             --no-opengl-sw
             "$<IF:$<CONFIG:Debug>,--debug,--release>"
-            "$<TARGET_FILE:${MAIN_APP_TARGET}>"
-        COMMENT "Running windeployqt for development build ($<CONFIG>)"
+            ${_windeploy_targets}
+        COMMENT "Running windeployqt for development suite build ($<CONFIG>)"
     )
 
     if(EXISTS "${MARCAPI_DLL}")
@@ -387,12 +416,18 @@ if(MINGW_RUNTIME_DLLS)
 endif()
 
 # ---------------------------------------------------------------------------
-# 3. Deploy exact Qt6 DLLs, Qt plugins, and any shared target DLLs to bin/
+# 3. Deploy exact Qt6 DLLs, Qt plugins, qt.conf, and any shared target DLLs to bin/
 # ---------------------------------------------------------------------------
+set(_extra_suite_bins "")
+if(MARCSLM_BUILD_MACHINE)
+    list(APPEND _extra_suite_bins "MarcSLM_Launcher.exe" "MarcControl.dll")
+endif()
+
 install_runtime_dependencies(
     TARGET ${MAIN_APP_TARGET}
     DESTINATION bin
     QT_ROOT "${Qt6_ROOT}"
+    EXTRA_BINARIES ${_extra_suite_bins}
 )
 
 # ---------------------------------------------------------------------------
@@ -418,71 +453,75 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data")
 endif()
 
 # ---------------------------------------------------------------------------
-# 5. Create a launcher batch file in install root for easy execution
+# 5. Create launcher batch files in install root for Slicer & Machine Control
 # ---------------------------------------------------------------------------
 set(LAUNCHER_SCRIPT_CONTENT "@echo off
 REM ============================================================================
-REM MarcSLM Launcher Script
+REM MarcSLM Slicer Suite Launcher
 REM ============================================================================
 setlocal
-
 set \"APP_DIR=%~dp0\"
 set \"BIN_DIR=%APP_DIR%bin\"
 set \"PATH=%BIN_DIR%;%PATH%\"
-
 \"%BIN_DIR%\\${MAIN_APP_TARGET}.exe\" %*
 set EXIT_CODE=%ERRORLEVEL%
-
 if %EXIT_CODE% NEQ 0 (
   echo.
-  echo Application exited with error code: %EXIT_CODE%
+  echo MarcSLM Slicer exited with error code: %EXIT_CODE%
   pause
 )
-
 endlocal
 exit /b %EXIT_CODE%
 ")
 
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/MarcSLM.bat" "${LAUNCHER_SCRIPT_CONTENT}")
-
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/MarcSLM.bat"
     DESTINATION .
     COMPONENT Application
 )
 
-# ---------------------------------------------------------------------------
-# 6. Create a README for the installation
-# ---------------------------------------------------------------------------
-set(README_CONTENT "# MarcSLM Installation
-
-## Directory Structure
-
-install/
-├── MarcSLM.bat          <- Launcher script
-├── README.txt           <- This file
-├── bin/                 <- Main executable, DLLs, and Qt plugins
-│   ├── MarcSLM.exe
-│   ├── libmarcapi.dll
-│   ├── libstdc++-6.dll
-│   ├── libgcc_s_seh-1.dll
-│   ├── libwinpthread-1.dll
-│   ├── Qt6Core.dll, Qt6Gui.dll, Qt6Widgets.dll, ...
-│   ├── platforms/qwindows.dll
-│   ├── imageformats/
-│   ├── styles/
-│   └── iconengines/
-├── data/                <- Application data (if present)
-└── shaders/             <- Shader files (if present)
-
-## Running the Application
-
-1. Double-click `MarcSLM.bat` in the install root, OR
-2. Run `bin\\MarcSLM.exe` directly.
+if(MARCSLM_BUILD_MACHINE)
+    set(MACHINE_LAUNCHER_SCRIPT_CONTENT "@echo off
+REM ============================================================================
+REM MarcSLM Machine Control Standalone Launcher
+REM ============================================================================
+setlocal
+set \"APP_DIR=%~dp0\"
+set \"BIN_DIR=%APP_DIR%bin\"
+set \"PATH=%BIN_DIR%;%PATH%\"
+\"%BIN_DIR%\\MarcSLM_Launcher.exe\" %*
+set EXIT_CODE=%ERRORLEVEL%
+if %EXIT_CODE% NEQ 0 (
+  echo.
+  echo MarcSLM Machine Control exited with error code: %EXIT_CODE%
+  pause
+)
+endlocal
+exit /b %EXIT_CODE%
 ")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/MarcSLM_Machine.bat" "${MACHINE_LAUNCHER_SCRIPT_CONTENT}")
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/MarcSLM_Machine.bat"
+        DESTINATION .
+        COMPONENT MachineControl
+    )
+endif()
 
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/README.txt" "${README_CONTENT}")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Machine/LICENSE.txt")
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/Machine/LICENSE.txt"
+        DESTINATION .
+        COMPONENT Documentation
+    )
+endif()
 
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/README.txt"
+# ---------------------------------------------------------------------------
+# 6. Install comprehensive end-user help guide (README.txt & USER_GUIDE.md)
+# ---------------------------------------------------------------------------
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/docs/USER_GUIDE.md"
+    DESTINATION .
+    RENAME "README.txt"
+    COMPONENT Documentation
+)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/docs/USER_GUIDE.md"
     DESTINATION .
     COMPONENT Documentation
 )
@@ -493,12 +532,28 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/README.txt"
 install(CODE "
     message(STATUS \"\")
     message(STATUS \"============================================================================\")
-    message(STATUS \"MarcSLM Installation Complete\")
+    message(STATUS \"MarcSLM Suite Installation Complete\")
     message(STATUS \"  Install location: \${CMAKE_INSTALL_PREFIX}\")
-    message(STATUS \"  Executable:       \${CMAKE_INSTALL_PREFIX}/bin/${MAIN_APP_TARGET}.exe\")
-    message(STATUS \"  Launcher:         \${CMAKE_INSTALL_PREFIX}/MarcSLM.bat\")
+    message(STATUS \"  Slicer EXE:       \${CMAKE_INSTALL_PREFIX}/bin/${MAIN_APP_TARGET}.exe\")
+    message(STATUS \"  Machine EXE:      \${CMAKE_INSTALL_PREFIX}/bin/MarcSLM_Launcher.exe\")
+    message(STATUS \"  User Help Guide:  \${CMAKE_INSTALL_PREFIX}/README.txt\")
     message(STATUS \"============================================================================\")
-    foreach(_req IN ITEMS \"bin/${MAIN_APP_TARGET}.exe\" \"bin/libmarcapi.dll\" \"bin/libstdc++-6.dll\" \"bin/platforms/qwindows.dll\")
+    foreach(_req IN ITEMS
+        \"bin/${MAIN_APP_TARGET}.exe\"
+        \"bin/MarcSLM_Launcher.exe\"
+        \"bin/MarcControl.dll\"
+        \"bin/libmarcapi.dll\"
+        \"bin/libstdc++-6.dll\"
+        \"bin/RTC5DLLx64.dll\"
+        \"bin/RTC5DLL.dll\"
+        \"bin/RTC5Dat.dat\"
+        \"bin/RTC5Out.out\"
+        \"bin/RTC5RBF.rbf\"
+        \"bin/qt.conf\"
+        \"bin/platforms/qwindows.dll\"
+        \"bin/iconengines/qsvgicon.dll\"
+        \"README.txt\"
+    )
         if(EXISTS \"\${CMAKE_INSTALL_PREFIX}/\${_req}\")
             message(STATUS \"  [OK] \${_req}\")
         else()

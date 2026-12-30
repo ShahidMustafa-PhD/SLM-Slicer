@@ -145,6 +145,11 @@ void IndustrialRibbonBar::buildUi() {
     connect(m_qatSliceBtn, &QToolButton::clicked, this, &IndustrialRibbonBar::sliceRequested);
     qatLayout->addWidget(m_qatSliceBtn, 0, Qt::AlignVCenter);
 
+    m_qatMachineBtn = makeQatBtn(tr("Machine"), QStringLiteral(":/ribbon/icons/machine_control.svg"),
+                                 tr("Launch or switch to MarcSLM Machine Control window (Ctrl+M)"));
+    connect(m_qatMachineBtn, &QToolButton::clicked, this, &IndustrialRibbonBar::openMachineControlRequested);
+    qatLayout->addWidget(m_qatMachineBtn, 0, Qt::AlignVCenter);
+
     qatLayout->addSpacing(10);
 
     // Workflow Ribbon Tabs
@@ -627,6 +632,48 @@ QWidget* IndustrialRibbonBar::buildSliceTab() {
     static_cast<QHBoxLayout*>(inspLay)->addLayout(outStack);
     row->addWidget(inspCard);
 
+    // Group 3: Integrated Machine Control Suite (Out-of-Process Host + Live Slice Handoff)
+    QLayout* machLay = nullptr;
+    auto* machCard = createGroupCard(tr("DMLS Machine Control"), page, machLay);
+    m_btnOpenMachine = createLargeButton(
+        tr("Machine\nControl"),
+        QStringLiteral(":/ribbon/icons/machine_control.svg"),
+        tr("Launch or switch immediately to the MarcSLM Machine Control interface (Ctrl+M)"),
+        machCard);
+    connect(m_btnOpenMachine, &QToolButton::clicked, this, &IndustrialRibbonBar::openMachineControlRequested);
+    machLay->addWidget(m_btnOpenMachine);
+
+    auto* machCol = new QVBoxLayout();
+    machCol->setSpacing(4);
+
+    m_machineProfileCombo = new QComboBox(machCard);
+    m_machineProfileCombo->setMinimumWidth(240);
+    m_machineProfileCombo->setToolTip(tr("Select target DMLS printer / virtual twin profile"));
+    connect(m_machineProfileCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &IndustrialRibbonBar::machineProfileChanged);
+    machCol->addWidget(m_machineProfileCombo);
+
+    auto* machActionRow = new QHBoxLayout();
+    machActionRow->setContentsMargins(0, 0, 0, 0);
+    machActionRow->setSpacing(6);
+
+    m_btnSendSlice = createCompactButton(
+        tr("Send Slice to Machine"),
+        QStringLiteral(":/ribbon/icons/export_mesh.svg"),
+        tr("Open Machine Control and load the latest generated .marc slice & config automatically (Ctrl+Shift+M)"),
+        machCard);
+    m_btnSendSlice->setEnabled(false);
+    connect(m_btnSendSlice, &QToolButton::clicked, this, &IndustrialRibbonBar::sendSliceToMachineRequested);
+    machActionRow->addWidget(m_btnSendSlice);
+
+    m_machineStateBadge = new QLabel(tr("Stopped"), machCard);
+    m_machineStateBadge->setObjectName(QStringLiteral("mutedLabel"));
+    machActionRow->addWidget(m_machineStateBadge);
+
+    machCol->addLayout(machActionRow);
+    static_cast<QHBoxLayout*>(machLay)->addLayout(machCol);
+    row->addWidget(machCard);
+
     row->addStretch(1);
     return page;
 }
@@ -910,6 +957,34 @@ void IndustrialRibbonBar::setPlacementModeValue(MarcPlacementMode mode) {
     if (!m_placementCombo) return;
     const QSignalBlocker b(m_placementCombo);
     m_placementCombo->setCurrentIndex(mode == MARC_PLACEMENT_GUI_EXPLICIT_XYZ ? 0 : 1);
+}
+
+void IndustrialRibbonBar::setMachineProfiles(const QStringList& profileLabels, int selectedIndex) {
+    if (!m_machineProfileCombo) return;
+    const QSignalBlocker b(m_machineProfileCombo);
+    m_machineProfileCombo->clear();
+    m_machineProfileCombo->addItems(profileLabels);
+    if (selectedIndex >= 0 && selectedIndex < m_machineProfileCombo->count()) {
+        m_machineProfileCombo->setCurrentIndex(selectedIndex);
+    }
+}
+
+void IndustrialRibbonBar::updateMachineControlState(bool machineRunning,
+                                                    const QString& statusBadgeText,
+                                                    bool hasSliceReadyToSend) {
+    m_hasSliceReadyForMachine = hasSliceReadyToSend;
+    if (m_btnOpenMachine) {
+        m_btnOpenMachine->setText(machineRunning ? tr("Switch to\nMachine") : tr("Machine\nControl"));
+    }
+    if (m_qatMachineBtn) {
+        m_qatMachineBtn->setText(machineRunning ? tr("Switch Machine") : tr("Machine"));
+    }
+    if (m_btnSendSlice) {
+        m_btnSendSlice->setEnabled(m_hasSliceReadyForMachine && !m_cachedAnyJobBusy);
+    }
+    if (m_machineStateBadge) {
+        m_machineStateBadge->setText(statusBadgeText);
+    }
 }
 
 } // namespace Presentation

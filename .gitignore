@@ -1,4 +1,4 @@
-﻿# =============================================================================
+# =============================================================================
 # MarcSLM - .gitignore
 # Policy: track only source code and build configuration that is part of the
 # active CMake build graph. Everything generated, local, or inactive is ignored.
@@ -13,6 +13,9 @@
 /output/
 /install/
 /install-*/
+/MarcSLM_Install/
+/dist/
+/OutPut/
 /bin/
 /lib/
 /MarcSLM/
@@ -67,8 +70,13 @@ qrc_*
 *.gch
 *.d
 
-# Required prebuilt MarcAPI dependency (referenced by CMakeLists.txt)
+# Required prebuilt MarcAPI and SCANLAB RTC5 import libraries / firmware (referenced by CMakeLists.txt)
 !/libmarcapi.dll.a
+!/Machine/RTC5 Files/*.lib
+!/Machine/RTC5 Files/*.dat
+!/Machine/RTC5 Files/*.out
+!/Machine/RTC5 Files/*.rbf
+!/Machine/RTC5 Files/*.txt
 
 # ----------------------------------------------------------------------------
 # IDEs / editors
@@ -113,8 +121,17 @@ qrc_*
 *.3mf
 *.svg
 
-# Application icons / assets used by resources.qrc must stay tracked
+# Application icons / assets used by resources.qrc and ribbon_icons.qrc must stay tracked
 !/marc_qtsrc/icons/*.png
+!/presentation/resources/icons/*.svg
+
+# Machine submodule local/generated directories
+/Machine/.git/
+/Machine/install/
+/Machine/build*/
+/Machine/out/
+/Machine/Models/
+/Machine/RTC5 Files/*.zip
 
 # ----------------------------------------------------------------------------
 # Inactive / legacy sources (not part of the active CMake build)
