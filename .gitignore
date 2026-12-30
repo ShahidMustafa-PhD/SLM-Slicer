@@ -125,6 +125,18 @@ qrc_*
 !/marc_qtsrc/icons/*.png
 !/presentation/resources/icons/*.svg
 
+# GitHub README showcase screenshots and representative sliced layer SVGs
+!/docs/media/
+!/docs/media/MEDIA_CHECKLIST.md
+!/docs/media/gui/
+!/docs/media/gui/.gitkeep
+!/docs/media/gui/*.png
+!/docs/media/gui/*.webp
+!/docs/media/gui/*.gif
+!/docs/media/layers/
+!/docs/media/layers/.gitkeep
+!/docs/media/layers/*.svg
+
 # Machine submodule local/generated directories
 /Machine/.git/
 /Machine/install/
